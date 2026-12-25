@@ -64,10 +64,7 @@ console.log('✅ Public API (/api/public/*) open to all origins');
 // const allowedOrigins = process.env.CLIENT_URL
 //   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
 //   : ['*'];
-const allowedOrigins = (process.env.CLIENT_URL || '')
-  .split(',')
-  .map(url => url.trim().replace(/\/$/, ''))
-  .filter(Boolean);
+
 
 // const corsOptions = {
 //   origin: function (origin, callback) {
@@ -81,6 +78,11 @@ const allowedOrigins = (process.env.CLIENT_URL || '')
 //   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
 //   allowedHeaders: ['Content-Type', 'Authorization'],
 // };
+
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map(url => url.trim().replace(/\/$/, ''))
+  .filter(Boolean);
 
 const corsOptions = {
   origin: (origin, callback) => {
