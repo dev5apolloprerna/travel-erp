@@ -79,10 +79,7 @@ const corsOptions = {
 // const allowedOrigins = process.env.CLIENT_URL
 //   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
 //   : ['*'];
-const allowedOrigins = (process.env.CLIENT_URL || '')
-  .split(',')
-  .map(url => url.trim().replace(/\/$/, ''))
-  .filter(Boolean);
+
 
 // const corsOptions = {
 //   origin: function (origin, callback) {
@@ -97,13 +94,24 @@ const allowedOrigins = (process.env.CLIENT_URL || '')
 //   allowedHeaders: ['Content-Type', 'Authorization'],
 // };
 
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map(url => url.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
 const corsOptions = {
   origin: (origin, callback) => {
+
+    console.log('[CORS DEBUG] Request Origin:', JSON.stringify(origin));
+    console.log('[CORS DEBUG] CLIENT_URL:', JSON.stringify(process.env.CLIENT_URL));
+    console.log('[CORS DEBUG] Allowed Origins:', JSON.stringify(allowedOrigins));
+
     if (!origin || allowedOrigins.includes(origin)) {
+      console.log('[CORS DEBUG] ALLOWED');
       return callback(null, true);
     }
 
-    console.warn('CORS blocked:', origin);
+    console.warn('[CORS DEBUG] BLOCKED:', origin);
     return callback(null, false);
 
   },
