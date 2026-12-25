@@ -61,22 +61,41 @@ app.options('/api/public/*', publicCors);         // always answer the pre-fligh
 console.log('✅ Public API (/api/public/*) open to all origins');
 
 // The ERP admin app (every OTHER /api route) stays restricted to the configured origins.
-const allowedOrigins = process.env.CLIENT_URL
-  ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
-  : ['*'];
+// const allowedOrigins = process.env.CLIENT_URL
+//   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
+//   : ['*'];
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map(url => url.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+// const corsOptions = {
+//   origin: function (origin, callback) {
+//     if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
+//     if (allowedOrigins.includes('*')) return callback(null, true);
+//     if (allowedOrigins.includes(origin)) return callback(null, true);
+//     console.warn('⚠️  CORS blocked:', origin);
+//     callback(null, false);
+//   },
+//   credentials: true,
+//   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+//   allowedHeaders: ['Content-Type', 'Authorization'],
+// };
 
 const corsOptions = {
-  origin: function (origin, callback) {
-    if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
-    if (allowedOrigins.includes('*')) return callback(null, true);
-    if (allowedOrigins.includes(origin)) return callback(null, true);
-    console.warn('⚠️  CORS blocked:', origin);
-    callback(null, false);
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    console.warn('CORS blocked:', origin);
+    return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization']
 };
+
 
 app.use(cors(corsOptions));
 console.log('✅ CORS enabled; admin origins:', allowedOrigins);
