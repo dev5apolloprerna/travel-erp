@@ -74,6 +74,67 @@ const resolveWebsiteCustomer = async ({ websitecustomer_id, customerName, email,
   }
 };
 
+const normEmail = (e) => (e || '').trim().toLowerCase();
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Normalise one passenger (req 2.1) — accept both the documented field names and camelCase aliases.
+const normPassenger = (p) => {
+  if (!p || typeof p !== 'object') return null;
+  const out = {
+    firstName: (p.firstName ?? p.first_name ?? '').toString().trim(),
+    lastName: (p.lastName ?? p.last_name ?? '').toString().trim(),
+    dob: (p.dob ?? p.dateOfBirth ?? p.date_of_birth ?? '').toString().trim(),
+    gender: (p.gender ?? '').toString().trim(),
+    nationality: (p.nationality ?? '').toString().trim(),
+    passportNumber: (p.passportNumber ?? p.passport_number ?? p.passportNo ?? '').toString().trim(),
+    isLead: !!(p.isLead ?? p.is_lead ?? false),   // lead passenger flag (v52)
+  };
+  return (out.firstName || out.lastName) ? out : null;   // skip empty rows
+};
+
+/**
+ * Resolve the website customer for a booking (req 2.2). Returns { customer, created, setupToken }.
+ *  - Case A: a websitecustomer_id is supplied -> must exist, else a validation error (never silently
+ *    create another). Returns { error } so the caller can respond 400.
+ *  - Case B: no id -> find by email (case-insensitive) and reuse; otherwise create a new customer
+ *    with a generated initial password. The plaintext is returned ONCE to the caller so the welcome
+ *    email can include the login credentials (v54 business requirement); it is hashed in the DB and
+ *    never stored, logged or returned by the API. The unique email index prevents duplicates under
+ *    concurrent requests; a duplicate-key race resolves to the existing customer.
+ */
+// A readable, hard-to-guess initial password (alphanumeric, ~12 chars). Emailed once; the customer
+// is told to change it after first login.
+const genInitialPassword = () => crypto.randomBytes(9).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+
+const resolveWebsiteCustomer = async ({ websitecustomer_id, customerName, email, customerMobile, address, city, state, country }) => {
+  if (websitecustomer_id) {
+    const existing = await WebsiteCustomer.findById(websitecustomer_id).catch(() => null);
+    if (!existing) return { error: 'The supplied customer account was not found.' };
+    return { customer: existing, created: false };
+  }
+
+  const found = await WebsiteCustomer.findOne({ email });   // email is stored lowercased -> case-insensitive
+  if (found) return { customer: found, created: false };
+
+  const password = genInitialPassword();
+  const customer = new WebsiteCustomer({
+    name: customerName, email, mobile: customerMobile || '',
+    address: address || '', city: city || '', state: state || '', country: country || '',
+  });
+  await customer.setPassword(password);   // hashed in DB; plaintext returned once for the welcome email
+  try {
+    await customer.save();
+    return { customer, created: true, password };
+  } catch (err) {
+    if (err?.code === 11000) {   // concurrent create -> reuse the winner, no duplicate, no email
+      const race = await WebsiteCustomer.findOne({ email });
+      if (race) return { customer: race, created: false };
+    }
+    throw err;
+  }
+};
+
+
 /**
  * Website bookings.
  * Public endpoints are used by the separate marketing website;
@@ -116,6 +177,16 @@ export const createBooking = async (req, res) => {
   const pkg = await TourPackage.findById(packageId).catch(() => null);
   if (!pkg || !pkg.isActive) return res.status(404).json({ message: 'That package is not available.' });
   
+  // ---- Resolve / create the website customer (req 2.2 / 2.3) ----------------
+  let resolved;
+  try {
+    resolved = await resolveWebsiteCustomer({ websitecustomer_id, customerName, email: customerEmail, customerMobile, address, city, state, country });
+  } catch {
+    return res.status(500).json({ message: 'Could not process the customer account. Please try again.' });
+  }
+  if (resolved.error) return res.status(400).json({ message: resolved.error });
+  const { customer, created, password } = resolved;
+
   // ---- Resolve / create the website customer (req 2.2 / 2.3) ----------------
   let resolved;
   try {
@@ -329,6 +400,12 @@ export const confirmPayment = async (req, res) => {
       await booking.save();
       return res.status(400).json({ message: 'That payment has not completed. Please try again.' });
     }
+
+    // Security hardening: the amount/currency come from the PaymentIntent created server-side from the
+    // package price, so they must match the booking total. This rejects any attempt to pay a tampered
+    // (e.g. reduced) amount. (Razorpay is already bound to its server-created order via the signature.)
+    const expectedMinor = Math.round((booking.totalAmount || 0) * 100);
+    if (intent.amount !== expectedMinor || String(intent.currency || '').toLowerCase() !== String(booking.currency || '').toLowerCase()) {
     // Security hardening: amount + currency must match the booking total (reject tampering).
     const expected = Number(booking.totalAmount || 0).toFixed(2);
     const paidAmount = st.amount != null ? Number(st.amount).toFixed(2) : null;
@@ -340,6 +417,8 @@ export const confirmPayment = async (req, res) => {
       await booking.save();
       return res.status(400).json({ message: 'The payment amount did not match this booking. Please contact us.' });
     }
+    booking.gatewayPaymentId = intent.id;
+
     booking.gatewayPaymentId = booking.gatewayOrderId;   // PayGlocal gid
   }
 
@@ -347,6 +426,7 @@ export const confirmPayment = async (req, res) => {
   booking.paidAt = new Date();
   await booking.save();
 
+  //await fulfilBooking(booking);
   await fulfilBooking(booking);
   res.json({
     message: 'Payment confirmed',

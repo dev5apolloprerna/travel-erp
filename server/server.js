@@ -26,6 +26,8 @@ import supplierInvoiceRoutes from './routes/supplierInvoiceRoutes.js';
 import activityLogRoutes from './routes/activityLogRoutes.js';
 import websiteCustomerRoutes from './routes/websiteCustomerRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
+
+import { stripeWebhook, razorpayWebhook } from './controllers/websiteBookingController.js';
 import payglocalTestRoutes from './routes/payglocalTestRoutes.js';
 import { payglocalCallback, payglocalWebhook, razorpayWebhook } from './controllers/websiteBookingController.js';
 
@@ -61,6 +63,19 @@ app.options('/api/public/*', publicCors);         // always answer the pre-fligh
 console.log('✅ Public API (/api/public/*) open to all origins');
 
 // The ERP admin app (every OTHER /api route) stays restricted to the configured origins.
+
+const allowedOrigins = process.env.CLIENT_URL
+  ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
+  : ['*'];
+
+const corsOptions = {
+  origin: function (origin, callback) {
+    if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
+    if (allowedOrigins.includes('*')) return callback(null, true);
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    console.warn('⚠️  CORS blocked:', origin);
+    callback(null, false);
+
 // const allowedOrigins = process.env.CLIENT_URL
 //   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
 //   : ['*'];
@@ -90,12 +105,12 @@ const corsOptions = {
 
     console.warn('CORS blocked:', origin);
     return callback(null, false);
+
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization'],
 };
-
 
 app.use(cors(corsOptions));
 console.log('✅ CORS enabled; admin origins:', allowedOrigins);
