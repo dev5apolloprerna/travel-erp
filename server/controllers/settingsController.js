@@ -3,7 +3,7 @@ import { sendMail } from '../utils/mailer.js';
 
 // Never leak the SMTP password to the client.
 const MASK = '********';
-const SECRET_FIELDS = ['smtpPassword', 'razorpayKeySecret', 'stripeSecretKey', 'stripeWebhookSecret'];
+const SECRET_FIELDS = ['smtpPassword', 'razorpayKeySecret', 'payglocalPrivateKey'];
 
 const safe = (s) => {
   const o = s.toObject ? s.toObject() : { ...s };

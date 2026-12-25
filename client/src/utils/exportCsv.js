@@ -1,7 +1,9 @@
 // Export an array of flat objects to a CSV file (opens in Excel). No external dependency.
+import { toastBus } from '../components/ui/Toast.jsx';
+
 export function exportToCsv(filename, rows) {
   const data = Array.isArray(rows) ? rows : [];
-  if (data.length === 0) { alert('Nothing to export.'); return; }
+  if (data.length === 0) { toastBus.warning('Nothing to export.'); return; }
   const headers = Object.keys(data[0]);
   const esc = (v) => {
     const s = v == null ? '' : String(v);

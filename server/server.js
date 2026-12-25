@@ -1,11 +1,15 @@
 import express from 'express';
+// Forward rejected promises from async route handlers to the Express error handler.
+// Without this, any throw inside an async controller leaves the response unsent and the
+// request hangs forever ("Pending"), e.g. order creation stuck on "Saving…". Must be
+// imported before the routes are registered.
+import 'express-async-errors';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { connectDB } from './config/db.js';
 import { notFound, errorHandler } from './middleware/error.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
-
 import authRoutes from './routes/authRoutes.js';
 import retailRoutes from './routes/retailRoutes.js';
 import b2bRoutes from './routes/b2bRoutes.js';
@@ -24,6 +28,8 @@ import websiteCustomerRoutes from './routes/websiteCustomerRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
 
 import { stripeWebhook, razorpayWebhook } from './controllers/websiteBookingController.js';
+import payglocalTestRoutes from './routes/payglocalTestRoutes.js';
+import { payglocalCallback, payglocalWebhook, razorpayWebhook } from './controllers/websiteBookingController.js';
 
 // Load environment variables
 dotenv.config();
@@ -57,6 +63,7 @@ app.options('/api/public/*', publicCors);         // always answer the pre-fligh
 console.log('✅ Public API (/api/public/*) open to all origins');
 
 // The ERP admin app (every OTHER /api route) stays restricted to the configured origins.
+
 const allowedOrigins = process.env.CLIENT_URL
   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
   : ['*'];
@@ -68,6 +75,37 @@ const corsOptions = {
     if (allowedOrigins.includes(origin)) return callback(null, true);
     console.warn('⚠️  CORS blocked:', origin);
     callback(null, false);
+
+// const allowedOrigins = process.env.CLIENT_URL
+//   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
+//   : ['*'];
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map(url => url.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+// const corsOptions = {
+//   origin: function (origin, callback) {
+//     if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
+//     if (allowedOrigins.includes('*')) return callback(null, true);
+//     if (allowedOrigins.includes(origin)) return callback(null, true);
+//     console.warn('⚠️  CORS blocked:', origin);
+//     callback(null, false);
+//   },
+//   credentials: true,
+//   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+//   allowedHeaders: ['Content-Type', 'Authorization'],
+// };
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    console.warn('CORS blocked:', origin);
+    return callback(null, false);
+
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -79,13 +117,20 @@ console.log('✅ CORS enabled; admin origins:', allowedOrigins);
 
 // Payment webhooks need the RAW body to verify their signatures,
 // so they are mounted before the JSON parser.
-app.post('/api/public/webhooks/stripe', express.raw({ type: 'application/json' }), stripeWebhook);
+// PayGlocal sends text/plain or application/json; accept both as raw for signature checks.
+// PayGlocal posts the result (x-gl-token) here after payment, then we redirect the browser.
+// Some flows send the customer's browser back with a GET (token in the query), so accept both.
+app.post('/api/public/payment/payglocal/callback', express.raw({ type: '*/*' }), payglocalCallback);
+app.get('/api/public/payment/payglocal/callback', payglocalCallback);
+app.post('/api/public/webhooks/payglocal', express.raw({ type: '*/*' }), payglocalWebhook);
 app.post('/api/public/webhooks/razorpay', express.raw({ type: 'application/json' }), razorpayWebhook);
-console.log('  ✓ /api/public/webhooks/stripe + /razorpay (raw body)');
+console.log('  ✓ /api/public/payment/payglocal/callback + /webhooks/payglocal + /webhooks/razorpay (raw body)');
 
 // Body parser
 app.use(express.json());
 console.log('✅ JSON body parser enabled');
+// PayGlocal UAT Testing Page
+app.use('/payglocal-test', payglocalTestRoutes);
 
 // Serve uploaded documents (customer/company/FIT docs, salary slips)
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -142,7 +187,6 @@ app.use('/api/public/customer', websiteCustomerRoutes);
 console.log('  ✓ /api/public/customer (website customer auth)');
 app.use('/api/reports', reportRoutes);
 console.log('  ✓ /api/reports (Reports module — Super Admin only, v60)');
-
 console.log('  ✓ /api/owner (company owner masters)');
 
 // Error handling

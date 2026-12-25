@@ -9,7 +9,7 @@ export default function MyProfile() {
   const [tab, setTab] = useState('profile');
 
   return (
-    <div className="max-w-2xl">
+    <div className="w-full">
       <PageHeader eyebrow="Account" title="My Profile" />
       <Tabs active={tab} onChange={setTab} tabs={[
         { key: 'profile', label: 'Profile' },

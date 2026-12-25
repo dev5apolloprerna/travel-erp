@@ -23,11 +23,18 @@ const websiteBookingSchema = new mongoose.Schema(
     state: { type: String, default: '' },
     country: { type: String, default: 'India' },
 
+    // The resolved website-customer account this booking belongs to (v50). Nullable: a guest booking
+    // whose customer couldn't be resolved still saves. Snake_case matches the public API field name.
+    websitecustomer_id: { type: mongoose.Schema.Types.ObjectId, ref: 'WebsiteCustomer', default: null, index: true },
+
     // Trip details
     travelDate: Date,
     adults: { type: Number, default: 1 },
     children: { type: Number, default: 0 },
-    passengers: { type: [String], default: [] },
+    // Structured passenger details (v50). Mixed keeps backward compatibility with older bookings that
+    // stored a plain string array; new bookings store objects with the fields below.
+    //   { firstName, lastName, dob, gender, nationality, passportNumber }
+    passengers: { type: [mongoose.Schema.Types.Mixed], default: [] },
     specialRequest: { type: String, default: '' },
 
     // Money
@@ -39,11 +46,12 @@ const websiteBookingSchema = new mongoose.Schema(
     currency: { type: String, default: 'INR' },
 
     // Payment
-    gateway: { type: String, enum: ['RAZORPAY', 'STRIPE', 'NONE'], default: 'NONE' },
+    gateway: { type: String, enum: ['RAZORPAY', 'PAYGLOCAL', 'NONE'], default: 'NONE' },
     paymentStatus: { type: String, enum: ['PENDING', 'PAID', 'FAILED', 'REFUNDED'], default: 'PENDING' },
-    gatewayOrderId: { type: String, default: '' },      // Razorpay order id / Stripe PaymentIntent id
+    gatewayOrderId: { type: String, default: '' },      // Razorpay order id / PayGlocal gid
     gatewayPaymentId: { type: String, default: '' },
     gatewaySignature: { type: String, default: '' },
+    gatewayStatusUrl: { type: String, default: '' },    // PayGlocal pre-authenticated status URL
     paidAt: Date,
     paymentError: { type: String, default: '' },
 

@@ -26,7 +26,7 @@ const tourPackageSchema = new mongoose.Schema(
     destinationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Destination' },
 
     // Domestic vs International decides the payment gateway on the website:
-    // DOMESTIC -> Razorpay, INTERNATIONAL -> Stripe.
+    // DOMESTIC -> Razorpay, INTERNATIONAL -> PayGlocal.
     type: { type: String, enum: ['DOMESTIC', 'INTERNATIONAL'], default: 'DOMESTIC' },
 
     // Duration & pricing

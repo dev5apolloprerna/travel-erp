@@ -38,7 +38,7 @@ export default function CategoryMaster() {
   const del = async (row) => {
     if (!(await confirm({ title: 'Delete category?', message: `${row.name} will be removed.` }))) return;
     try { await api.delete(`/cms/categories/${row._id}`); load(); }
-    catch (err) { window.alert(err.response?.data?.message || 'Could not delete.'); }
+    catch { /* error toast is shown globally by the api interceptor */ }
   };
 
   // Experience row helpers

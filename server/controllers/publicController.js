@@ -20,6 +20,13 @@ import { sendMail } from '../utils/mailer.js';
 
 const activeOnly = { isActive: true };
 
+// Build an absolute URL for a stored image path (/uploads/...). Leaves full URLs untouched.
+export const absoluteUrl = (req, p) => {
+  if (!p) return '';
+  if (/^https?:\/\//i.test(p)) return p;
+  return `${req.protocol}://${req.get('host')}${p.startsWith('/') ? '' : '/'}${p}`;
+};
+
 // Convert stored HTML (from the rich-text editor) to readable plain text:
 // drop tags, decode common entities, and tidy whitespace. Used only to shape API
 // responses — the stored database value is never modified.
@@ -94,10 +101,11 @@ export const getDestination = async (req, res) => {
  */
 export const destinationCategoriesList = async (req, res) => {
   const rows = await DestinationCategory.find(activeOnly)
-    .select('name slug')
+    .select('name slug image')
     .sort({ displayOrder: 1, name: 1 })
     .lean();
-  res.json(rows.map((c) => ({ name: c.name, slug: c.slug })));
+  // v39: additionally return image_url (absolute). Existing fields are unchanged.
+  res.json(rows.map((c) => ({ name: c.name, slug: c.slug, image_url: absoluteUrl(req, c.image) })));
 };
 
 /**

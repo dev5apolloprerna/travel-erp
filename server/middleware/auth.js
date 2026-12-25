@@ -49,3 +49,62 @@ export const allow = (...roles) => (req, res, next) => {
   }
   next();
 };
+
+/**
+ * req #9: per-menu action permission check (Select/Read/Create/Edit/Delete/Export/Import).
+ * Enforced on the BACKEND so permissions can't be bypassed by hitting the URL/API directly.
+ *   - SUPER_ADMIN and legacy 'ALL' users: full access.
+ *   - COMPANY_OWNER: broad access, but NEVER delete (req #8) — invoice cancel is Super-Admin-only.
+ *   - EMPLOYEE: governed by their stored `permissions` matrix; legacy employees that only have
+ *     the old `menus` list fall back to full access on a granted menu (preserves prior behaviour).
+ */
+export const hasPermission = (user, menuKey, action) => {
+  if (!user) return false;
+  if (user.role === ROLES.SUPER_ADMIN) return true;
+  if ((user.menus || []).includes('ALL')) return true;
+  if (user.role === ROLES.COMPANY_OWNER) return action !== 'DELETE';
+  const perms = user.permissions && typeof user.permissions === 'object' ? user.permissions : null;
+  if (perms && Array.isArray(perms[menuKey])) return perms[menuKey].includes(action);
+  // Legacy fallback: before the matrix existed, having a menu implied full rights in it.
+  if ((user.menus || []).includes(menuKey)) return true;
+  return false;
+};
+
+export const can = (menuKey, action) => (req, res, next) => {
+  if (hasPermission(req.user, menuKey, action)) return next();
+  return res.status(403).json({ message: `Forbidden: you lack '${action}' permission for this menu.` });
+};
+
+/**
+ * Employee hierarchy (Main Admin → Manager → Employee).
+ * Returns the set of user ids whose work the given user may SEE/manage:
+ *   - SUPER_ADMIN / COMPANY_OWNER: null  → "everyone" (no restriction).
+ *   - EMPLOYEE: [self, ...all recursive subordinates via reportsTo] within the same org.
+ * Breadth-first walk with a visited guard, so circular links can never loop forever.
+ */
+export const subordinateUserIds = async (user) => {
+  if (!user) return [];
+  if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.COMPANY_OWNER) return null;
+  const orgFilter = user.organizationId ? { organizationId: user.organizationId } : {};
+  const seen = new Set([String(user._id)]);
+  let frontier = [user._id];
+  while (frontier.length) {
+    const kids = await User.find({ ...orgFilter, reportsTo: { $in: frontier } }).select('_id').lean();
+    const next = [];
+    for (const k of kids) {
+      const id = String(k._id);
+      if (!seen.has(id)) { seen.add(id); next.push(k._id); }
+    }
+    frontier = next;
+  }
+  return [...seen];
+};
+
+// An "authorized manager" may edit orders even after invoice generation (req).
+// True for SUPER_ADMIN, COMPANY_OWNER, or any EMPLOYEE whose DESIGNATION is MANAGER (req #3:
+// designation controls the Manager-vs-Employee order-editing rules).
+export const isManagerUser = async (user) => {
+  if (!user) return false;
+  if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.COMPANY_OWNER) return true;
+  return user.designation === 'MANAGER';
+};

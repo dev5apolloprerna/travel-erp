@@ -14,14 +14,16 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
+    "express-async-errors": "^3.1.1",
+    "jose": "^5.9.6",
     "jsonwebtoken": "^9.0.2",
     "mongodb-memory-server": "^11.2.0",
     "mongoose": "^8.5.1",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^6.9.14",
+    "payglocal-js-client": "github:PayGlocal-Technologies/payglocal-js-client",
     "pdfkit": "^0.15.0",
     "razorpay": "^2.9.4",
-    "stripe": "^16.2.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
