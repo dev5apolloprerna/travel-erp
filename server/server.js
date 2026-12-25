@@ -84,18 +84,23 @@ const allowedOrigins = (process.env.CLIENT_URL || '')
 
 const corsOptions = {
   origin: (origin, callback) => {
+
+    console.log('[CORS DEBUG] Request Origin:', JSON.stringify(origin));
+    console.log('[CORS DEBUG] CLIENT_URL:', JSON.stringify(process.env.CLIENT_URL));
+    console.log('[CORS DEBUG] Allowed Origins:', JSON.stringify(allowedOrigins));
+
     if (!origin || allowedOrigins.includes(origin)) {
+      console.log('[CORS DEBUG] ALLOWED');
       return callback(null, true);
     }
 
-    console.warn('CORS blocked:', origin);
+    console.warn('[CORS DEBUG] BLOCKED:', origin);
     return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 };
-
 
 app.use(cors(corsOptions));
 console.log('✅ CORS enabled; admin origins:', allowedOrigins);
