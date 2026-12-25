@@ -267,6 +267,7 @@ export const updateOrder = async (req, res) => {
   if (order.clubbed)
     return res.status(400).json({ message: 'This order was clubbed into a combined invoice and can no longer be edited.' });
 
+
   // req: assignment + company master changes (optional).
   if (req.body.assignedEmployee !== undefined) {
     const asn = await resolveAssignedEmployee(req, req.body.assignedEmployee);
