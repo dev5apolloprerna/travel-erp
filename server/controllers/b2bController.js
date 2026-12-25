@@ -6,9 +6,11 @@ import User, { ROLES } from '../models/User.js';
 import Service from '../models/Service.js';
 import Settings from '../models/Settings.js';
 import { applyGstToServices, isInterState } from '../utils/gst.js';
+import { validateBookingPassengers, extractOrderPassengers } from '../utils/bookingValidation.js';
 import { publicUrl, removeFile } from '../utils/upload.js';
 import { sendCredentialsMail } from '../utils/mailer.js';
 import { scopeToOrg, ownsOrg } from '../middleware/auth.js';
+import { orderVisibility, resolveAssignedEmployee, resolveCompanyMaster, orderListFilters } from '../utils/orderAccess.js';
 import { resolveOrgId } from '../utils/orgContext.js';
 import { logActivity } from '../utils/activityLog.js';
 
@@ -134,6 +136,30 @@ export const deleteCompanyDocument = async (req, res) => {
   res.json(company.documents);
 };
 
+/**
+ * GET /api/b2b/companies/:id/latest-passengers?excludeOrder=
+ * v65.1: passengers from this company's MOST RECENT eligible order, for auto-filling
+ * a new B2B booking. Company ownership is verified (tenant-safe); single query.
+ */
+export const companyLatestPassengers = async (req, res) => {
+  const company = await loadOwnedCompany(req.params.id, req);
+  if (!company) return res.status(404).json({ message: 'Company not found' });
+  const filter = { module: 'B2B', companyId: company._id, 'services.passengers.0': { $exists: true } };
+  if (req.query.excludeOrder) filter._id = { $ne: req.query.excludeOrder };
+  const orders = await Order.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(5)
+    .select('orderNo invoiceNo createdAt services.serviceType services.passengers')
+    .lean();
+  for (const o of orders) {
+    const passengers = extractOrderPassengers(o);
+    if (passengers.length) {
+      return res.json({ sourceOrder: { id: o._id, no: o.orderNo || o.invoiceNo || '', date: o.createdAt }, passengers });
+    }
+  }
+  return res.json({ sourceOrder: null, passengers: [] });
+};
+
 // ---- Passenger DB (scoped per company) ----
 export const listPassengers = async (req, res) => {
   const company = await loadOwnedCompany(req.params.id, req);
@@ -156,6 +182,10 @@ export const createOrder = async (req, res) => {
   const company = await loadOwnedCompany(companyId, req);
   if (!company) return res.status(404).json({ message: 'Company not found' });
 
+  // v64: B2B bookings require passenger details (≥1 named passenger per service).
+  const paxErr = validateBookingPassengers(services);
+  if (paxErr) return res.status(400).json({ message: paxErr });
+
   // Orders capture booking details only — no amount, no tax (added at invoice time).
   let invoiceType = selectedType || 'DOMESTIC';
   const resolved = [];
@@ -168,11 +198,19 @@ export const createOrder = async (req, res) => {
     resolved.push(clean);
   }
 
+  // req: validate & resolve assigned employee + company master (both optional).
+  const asn = await resolveAssignedEmployee(req, req.body.assignedEmployee);
+  if (!asn.ok) return res.status(400).json({ message: asn.message });
+  const cm = await resolveCompanyMaster(req, req.body.companyMasterId);
+  if (!cm.ok) return res.status(400).json({ message: cm.message });
+
   const order = await Order.create({
     module: 'B2B', companyId, requestedByMemberId,
     services: resolved,
     invoiceType,
     createdBy: req.user._id,
+    assignedEmployee: asn.value,
+    companyMasterId: cm.value,
     organizationId: company.organizationId || await resolveOrgId(req),
   });
   await logActivity(req, { action: 'CREATE', module: 'Order', recordId: order._id, recordLabel: order.orderNo, message: 'B2B order created' });
@@ -204,6 +242,8 @@ export const addLumpSumPayment = async (req, res) => {
     // so a payment can never be applied to another company's / org's order (req #7).
     const order = await Order.findOne({ _id: a.orderId, companyId: company._id });
     if (!order) return res.status(400).json({ message: 'One of the selected orders no longer exists' });
+    // v65: don't allocate to a clubbed (superseded) invoice — use the consolidated one.
+    if (order.clubbed) return res.status(400).json({ message: `Invoice ${order.invoiceNo || order.orderNo} was clubbed; allocate to its consolidated invoice instead.` });
 
     const due = (order.totalAmount || 0) - (order.paidAmount || 0);
     if (amt > due + 0.01) {
@@ -251,9 +291,16 @@ export const addLumpSumPayment = async (req, res) => {
 export const listCompanyOrders = async (req, res) => {
   const company = await loadOwnedCompany(req.params.id, req);
   if (!company) return res.status(404).json({ message: 'Company not found' });
-  const orders = await Order.find({ module: 'B2B', companyId: req.params.id })
+  const filter = { module: 'B2B', companyId: req.params.id };
+  // req: employee hierarchy + assignment visibility (managers/admins see all).
+  const { filter: vis } = await orderVisibility(req);
+  Object.assign(filter, vis);
+  // req #3: optional from/to date + service filters (inclusive, combinable).
+  Object.assign(filter, orderListFilters(req.query));
+  const orders = await Order.find(filter)
     .populate('requestedByMemberId', 'name')
     .populate('createdBy', 'name')
+    .populate('assignedEmployee', 'name')
     .sort('-createdAt');
   res.json(orders);
 };

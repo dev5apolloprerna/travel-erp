@@ -7,9 +7,10 @@ import Order from '../models/Order.js';
 import Settings from '../models/Settings.js';
 import { applyGstToServices, isInterState } from '../utils/gst.js';
 import {
-  createPayment, gatewayFor, verifyRazorpaySignature, fetchStripeIntent,
-  constructStripeEvent, verifyRazorpayWebhook,
+  createPayment, gatewayFor, verifyRazorpaySignature, fetchPayGlocalStatus,
+  constructPayGlocalEvent, verifyPayGlocalToken, verifyRazorpayWebhook,
 } from '../utils/payments.js';
+import { isPaidStatus } from '../utils/payglocal.js';
 import { sendMail } from '../utils/mailer.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -93,6 +94,7 @@ export const createBooking = async (req, res) => {
     websitecustomer_id = null,
   } = req.body;
   const customerEmail = normEmail(req.body?.customerEmail);
+  
 
   // ---- Validation (req 2.1) -------------------------------------------------
   if (!packageId) return res.status(400).json({ message: 'Please choose a package.' });
@@ -113,7 +115,7 @@ export const createBooking = async (req, res) => {
 
   const pkg = await TourPackage.findById(packageId).catch(() => null);
   if (!pkg || !pkg.isActive) return res.status(404).json({ message: 'That package is not available.' });
-
+  
   // ---- Resolve / create the website customer (req 2.2 / 2.3) ----------------
   let resolved;
   try {
@@ -125,7 +127,7 @@ export const createBooking = async (req, res) => {
   const { customer, created, password } = resolved;
 
   const settings = await Settings.getSettings();
-
+  
   // Price is taken from the package on the server — never trusted from the browser.
   const perPerson = pkg.discountPrice > 0 ? pkg.discountPrice : pkg.price;
   const payingPax = nAdults + nChildren;
@@ -133,9 +135,10 @@ export const createBooking = async (req, res) => {
   const gstPercent = Number(pkg.gstPercent) || 0;
   const gstAmount = round2((subTotal * gstPercent) / 100);
   const totalAmount = round2(subTotal + gstAmount);
-  const currency = pkg.type === 'INTERNATIONAL'
-    ? (pkg.currency || settings.currencyInternational || 'USD')
-    : (pkg.currency || settings.currencyDomestic || 'INR');
+  // v70.1: all website package payments are charged in INR — PayGlocal (international)
+  // the same as Razorpay (domestic). The package price is already in INR, so it is passed
+  // and displayed in INR (₹), never USD. (Set currencyDomestic if you ever need another base.)
+  const currency = settings.currencyDomestic || 'INR';
 
   const booking = await WebsiteBooking.create({
     packageId: pkg._id,
@@ -159,8 +162,8 @@ export const createBooking = async (req, res) => {
     await booking.save();
     return res.status(400).json({ message: payment.error, bookingNo: booking.bookingNo, customerId: customer?._id, customerCreated: created });
   }
-
   booking.gatewayOrderId = payment.orderId;
+  booking.gatewayStatusUrl = payment.statusUrl || '';   // PayGlocal: used to re-check status server-side
   await booking.save();
 
   // Welcome / account-setup email — ONLY for a genuinely new customer, after the booking is saved
@@ -238,7 +241,13 @@ const fulfilBooking = async (booking) => {
       travelDate: booking.travelDate,
       amount: booking.subTotal,
       gstPercent: booking.gstPercent,
-      passengers: (booking.passengers || []).map((name) => ({ name })),
+      // Website passengers are stored as objects ({firstName,lastName,…}); the Order
+      // service line expects { name: <string> }. Build a full name from either shape.
+      passengers: (booking.passengers || []).map((p) => {
+        if (typeof p === 'string') return { name: p };
+        const full = [p?.firstName, p?.lastName].filter(Boolean).join(' ').trim();
+        return { name: full || p?.name || 'Guest' };
+      }),
     }],
     interState
   );
@@ -290,8 +299,8 @@ const fulfilBooking = async (booking) => {
 /* ============================ PUBLIC: CONFIRM PAYMENT ============================ */
 /**
  * POST /api/public/bookings/:id/confirm
- * Razorpay: { paymentId, signature }
- * Stripe:   { paymentIntentId }
+ * Razorpay:  { paymentId, signature }
+ * PayGlocal: no body needed — the status is re-checked via the stored status URL.
  * The gateway is always re-checked server-side before anything is confirmed.
  */
 export const confirmPayment = async (req, res) => {
@@ -312,31 +321,33 @@ export const confirmPayment = async (req, res) => {
     booking.gatewayPaymentId = paymentId;
     booking.gatewaySignature = signature;
   } else {
-    const intent = await fetchStripeIntent(req.body.paymentIntentId || booking.gatewayOrderId);
-    if (!intent || intent.status !== 'succeeded') {
+    // PayGlocal — re-check the real status server-side (never trust the browser redirect).
+    const st = await fetchPayGlocalStatus({ gid: booking.gatewayOrderId, statusUrl: booking.gatewayStatusUrl });
+    if (!st || !st.paid) {
       booking.paymentStatus = 'FAILED';
-      booking.paymentError = intent ? `Stripe status: ${intent.status}` : 'Payment could not be checked.';
+      booking.paymentError = st ? `PayGlocal status: ${st.status}` : 'Payment could not be checked.';
       await booking.save();
       return res.status(400).json({ message: 'That payment has not completed. Please try again.' });
     }
-    // Security hardening: the amount/currency come from the PaymentIntent created server-side from the
-    // package price, so they must match the booking total. This rejects any attempt to pay a tampered
-    // (e.g. reduced) amount. (Razorpay is already bound to its server-created order via the signature.)
-    const expectedMinor = Math.round((booking.totalAmount || 0) * 100);
-    if (intent.amount !== expectedMinor || String(intent.currency || '').toLowerCase() !== String(booking.currency || '').toLowerCase()) {
+    // Security hardening: amount + currency must match the booking total (reject tampering).
+    const expected = Number(booking.totalAmount || 0).toFixed(2);
+    const paidAmount = st.amount != null ? Number(st.amount).toFixed(2) : null;
+    const amountOk = paidAmount == null || paidAmount === expected;
+    const currencyOk = !st.currency || String(st.currency).toUpperCase() === String(booking.currency || '').toUpperCase();
+    if (!amountOk || !currencyOk) {
       booking.paymentStatus = 'FAILED';
       booking.paymentError = 'Paid amount/currency did not match the booking total.';
       await booking.save();
       return res.status(400).json({ message: 'The payment amount did not match this booking. Please contact us.' });
     }
-    booking.gatewayPaymentId = intent.id;
+    booking.gatewayPaymentId = booking.gatewayOrderId;   // PayGlocal gid
   }
 
   booking.paymentStatus = 'PAID';
   booking.paidAt = new Date();
   await booking.save();
 
-  //await fulfilBooking(booking);
+  await fulfilBooking(booking);
   res.json({
     message: 'Payment confirmed',
     bookingNo: booking.bookingNo,
@@ -408,22 +419,154 @@ export const razorpayWebhook = async (req, res) => {
   res.json({ received: true });
 };
 
-/** Stripe webhook — requires the raw body, mounted before the JSON parser. */
-export const stripeWebhook = async (req, res) => {
-  const event = await constructStripeEvent(req.body, req.headers['stripe-signature']);
-  if (!event) return res.status(400).json({ message: 'Invalid signature' });
-
-  if (event.type === 'payment_intent.succeeded') {
-    const intent = event.data.object;
-    const booking = await WebsiteBooking.findOne({ gatewayOrderId: intent.id });
-    if (booking && booking.paymentStatus !== 'PAID') {
-      booking.paymentStatus = 'PAID';
-      booking.gatewayPaymentId = intent.id;
-      booking.paidAt = new Date();
-      await booking.save();
-      await fulfilBooking(booking);
+/**
+ * Pull the PayGlocal `x-gl-token` out of a callback/webhook request. PayGlocal POSTs
+ * it as a body field (form-encoded `x-gl-token=…` or JSON), and some events put it in
+ * a header. Returns the decoded JWT payload { gid, status, merchantTxnId, … } or null.
+ */
+const readPayGlocalToken = (req) => {
+  let token = req.headers['x-gl-token'] || req.headers['x-gl-token-external'] || '';
+  // GET browser redirects carry the token as a query param (?x-gl-token=…).
+  if (!token && req.query) token = req.query['x-gl-token'] || req.query['x-gl-token-external'] || '';
+  const raw = req.body instanceof Buffer ? req.body.toString('utf8')
+    : (typeof req.body === 'string' ? req.body : '');
+  if (!token && raw) {
+    if (raw.includes('x-gl-token')) {
+      try { token = new URLSearchParams(raw).get('x-gl-token') || new URLSearchParams(raw).get('x-gl-token-external') || ''; } catch { /* ignore */ }
     }
+    if (!token) { try { const j = JSON.parse(raw); token = j['x-gl-token'] || j['x-gl-token-external'] || j.token || ''; } catch { /* ignore */ } }
   }
+  if (!token && req.body && typeof req.body === 'object') token = req.body['x-gl-token'] || req.body.token || '';
+  return token;
+};
+
+/**
+ * Shared processing for a PayGlocal result (callback OR webhook). Finds the booking by
+ * gid/merchantTxnId, re-checks the authoritative status API, and marks it PAID + fulfils
+ * — idempotent, so duplicate callbacks are safe. Returns { booking, paid }.
+ */
+const processPayGlocalResult = async ({ gid, merchantTxnId, token }) => {
+  // Robust lookup — match on EITHER the gid OR the merchant txn id (bookingNo), so it
+  // works no matter which the initiate response gave us at creation.
+  const or = [];
+  if (gid) or.push({ gatewayOrderId: gid });
+  if (merchantTxnId) or.push({ bookingNo: merchantTxnId });
+  if (!or.length) { console.error('[PayGlocal] callback had no gid/merchantTxnId'); return { booking: null, paid: false }; }
+  const booking = await WebsiteBooking.findOne(or.length > 1 ? { $or: or } : or[0]);
+  if (!booking) { console.error('[PayGlocal] no booking for gid=%s txn=%s', gid, merchantTxnId); return { booking: null, paid: false }; }
+  if (booking.paymentStatus === 'PAID') return { booking, paid: true };   // idempotent
+
+  const expected = Number(booking.totalAmount || 0).toFixed(2);
+  // The hard guard is the AMOUNT. PayGlocal's status API reports the merchant SETTLEMENT
+  // currency (often USD) which can legitimately differ from the charged currency (INR),
+  // so a currency difference is only logged, never used to reject a confirmed payment.
+  const amountCurrencyOk = (amount, currency) => {
+    const paidAmount = amount != null ? Number(amount).toFixed(2) : null;
+    const amountOk = paidAmount == null || paidAmount === expected;
+    if (currency && String(currency).toUpperCase() !== String(booking.currency || '').toUpperCase()) {
+      console.error('[PayGlocal] note: reported currency %s != booking %s (settlement currency; amount-matched)', currency, booking.currency);
+    }
+    return amountOk;
+  };
+
+  // Confirm with two independent, secure signals; PAID if EITHER confirms.
+  //  (1) the authenticated Get Status API (the authority),
+  //  (2) the x-gl-token whose signature we verify against PayGlocal's public key.
+  const st = await fetchPayGlocalStatus({ gid: booking.gatewayOrderId || gid, statusUrl: booking.gatewayStatusUrl });
+  console.error('[PayGlocal] status-API result for %s: %j', booking.bookingNo, st && { paid: st.paid, status: st.status, amount: st.amount, currency: st.currency });
+  let confirmed = !!(st && st.paid && amountCurrencyOk(st.amount, st.currency));
+  let effStatus = st?.status;
+
+  if (!confirmed && token) {
+    const vt = await verifyPayGlocalToken(token);   // cryptographically verified token
+    console.error('[PayGlocal] verified-token result for %s: %j', booking.bookingNo, vt && { paid: vt.paid, status: vt.status });
+    if (vt && vt.paid && amountCurrencyOk(vt.amount, vt.currency)) { confirmed = true; effStatus = vt.status; }
+    else if (vt && effStatus == null) effStatus = vt.status;
+  }
+
+  if (confirmed) {
+    booking.paymentStatus = 'PAID';
+    booking.gatewayPaymentId = gid || booking.gatewayOrderId;
+    booking.paidAt = new Date();
+    await booking.save();
+    // Fulfilment (customer/invoice/email) must NOT be able to abort the browser
+    // redirect — the payment is already saved PAID. Log any error and carry on.
+    try {
+      await fulfilBooking(booking);
+    } catch (e) {
+      console.error('[PayGlocal] fulfilBooking failed for %s (payment stays PAID): %s', booking.bookingNo, e.message);
+    }
+    console.error('[PayGlocal] booking %s marked PAID', booking.bookingNo);
+    return { booking, paid: true };
+  }
+
+  booking.paymentError = effStatus ? `PayGlocal status: ${effStatus}` : 'Payment not confirmed.';
+  if (booking.paymentStatus === 'PENDING') booking.paymentStatus = 'FAILED';
+  await booking.save();
+  return { booking, paid: false };
+};
+
+/**
+ * PayGlocal CALLBACK — the merchantCallbackURL. PayGlocal POSTs `x-gl-token` here
+ * (a JWT with the result) after payment. We decode it, re-check the status API,
+ * update the booking, then REDIRECT the customer's browser to the return page.
+ */
+// Resolve the customer return page (where the browser is sent after payment) and
+// append the result query. Falls back to the built-in /payglocal-test harness so the
+// customer is ALWAYS taken to a real page — never stranded on this backend URL.
+const payglocalReturnRedirect = async (bookingNo, paid) => {
+  let base = '';
+  try {
+    const settings = await Settings.getSettings();
+    base = settings.payglocalReturnUrl
+      || process.env.SITE_PAYMENT_RETURN_URL
+      || (process.env.frontwebsite_url ? `${process.env.frontwebsite_url.replace(/\/+$/, '')}/payment/status` : '');
+  } catch { /* use default below */ }
+  base = (base || `${(process.env.API_URL || process.env.BACKEND_URL || '').replace(/\/+$/, '')}/payglocal-test`).replace(/\/+$/, '');
+  if (!base || base === '/payglocal-test') base = '/payglocal-test';   // same-origin dev default
+  const q = `booking=${encodeURIComponent(bookingNo || '')}&status=${paid ? 'success' : 'failed'}`;
+  return `${base}${base.includes('?') ? '&' : '?'}${q}`;
+};
+
+export const payglocalCallback = async (req, res) => {
+  // PayGlocal auto-submits (POST) or redirects (GET) the browser here after payment.
+  // Whatever happens, the customer MUST end up on the return page with a clear status —
+  // we never leave them on this backend URL.
+  let bookingNo = '';
+  let paid = false;
+  try {
+    const token = readPayGlocalToken(req);
+    const payload = await constructPayGlocalEvent(token);          // decoded JWT (or null)
+    const data = payload?.data || payload || {};
+    const gid = data.gid || payload?.gid;
+    const merchantTxnId = data.merchantTxnId || payload?.merchantTxnId;
+    bookingNo = merchantTxnId || '';
+
+    console.error('[PayGlocal callback] %s token=%s gid=%s txn=%s', req.method, token ? 'yes' : 'NONE', gid, merchantTxnId);
+    const result = await processPayGlocalResult({ gid, merchantTxnId, token });
+    bookingNo = result.booking?.bookingNo || bookingNo;
+    paid = result.paid;
+  } catch (err) {
+    console.error('[PayGlocal callback] error (still redirecting):', err.message);
+  }
+  // Single exit: always redirect the browser to the return page with the status.
+  const url = await payglocalReturnRedirect(bookingNo, paid);
+  console.error('[PayGlocal callback] redirecting browser -> %s', url);
+  return res.redirect(302, url);
+};
+
+/**
+ * PayGlocal WEBHOOK — server-to-server safety net (same processing, JSON reply).
+ * Use this if the browser closes before the callback completes.
+ */
+export const payglocalWebhook = async (req, res) => {
+  const token = readPayGlocalToken(req);
+  const payload = await constructPayGlocalEvent(token);
+  const data = payload?.data || payload || {};
+  const gid = data.gid || payload?.gid;
+  const merchantTxnId = data.merchantTxnId || payload?.merchantTxnId;
+  if (!gid && !merchantTxnId) return res.status(400).json({ message: 'Invalid webhook' });
+  await processPayGlocalResult({ gid, merchantTxnId, token });
   res.json({ received: true });
 };
 

@@ -2,7 +2,8 @@ import Customer from '../models/Customer.js';
 import Order from '../models/Order.js';
 import Payment from '../models/Payment.js';
 import User, { ROLES } from '../models/User.js';
-import { scopeToOrg, ownsOrg } from '../middleware/auth.js';
+import { scopeToOrg, ownsOrg, isManagerUser } from '../middleware/auth.js';
+import { orderVisibility, canSeeOrder, resolveAssignedEmployee, resolveCompanyMaster, orderListFilters } from '../utils/orderAccess.js';
 import { resolveOrgId } from '../utils/orgContext.js';
 import Service from '../models/Service.js';
 import Settings from '../models/Settings.js';
@@ -11,6 +12,7 @@ import { publicUrl, removeFile } from '../utils/upload.js';
 import { sendCredentialsMail } from '../utils/mailer.js';
 import { logActivity, diffFields } from '../utils/activityLog.js';
 import { ensureCreditNoteForOrder } from '../services/creditNoteService.js';
+import { validateBookingPassengers, extractOrderPassengers } from '../utils/bookingValidation.js';
 
 const genPassword = () => Math.random().toString(36).slice(-8);
 
@@ -44,6 +46,7 @@ export const createCustomer = async (req, res) => {
 
   const customer = await Customer.create({
     name, mobile, email, city, state, stateCode, gstNumber, address, createdBy: req.user._id, organizationId: orgId,
+    tally: req.body.tally && typeof req.body.tally === 'object' ? req.body.tally : {},   // optional Tally-style details
   });
 
   // auto-create (or update) a retail customer portal login + (simulated) email.
@@ -109,26 +112,61 @@ export const deleteCustomerDocument = async (req, res) => {
 // ---- Orders ----
 export const listOrders = async (req, res) => {
   const filter = scopeToOrg({ module: 'RETAIL' }, req);
-  // employees see only their own orders (admin sees all)
-  if (req.user.role === ROLES.EMPLOYEE) filter.createdBy = req.user._id;
-  // a logged-in retail customer only ever sees their own bookings — enforce it
-  // server-side (don't rely on the client passing the right customerId).
+  // req: hierarchy + assignment visibility. Employees see orders assigned to them or a
+  // subordinate (or created by them/a subordinate); managers/admins see all in their org.
   if (req.user.role === ROLES.RETAIL_CUSTOMER) {
+    // a logged-in retail customer only ever sees their own bookings — enforce server-side.
     filter.customerId = req.user.customerId;
-  } else if (req.query.customerId) {
-    filter.customerId = req.query.customerId;
+  } else {
+    const { filter: vis } = await orderVisibility(req);
+    Object.assign(filter, vis);
+    if (req.query.customerId) filter.customerId = req.query.customerId;
   }
-  const orders = await Order.find(filter).populate('customerId', 'name email').sort('-createdAt');
+  // req #3: optional from/to date + service filters (inclusive, combinable).
+  Object.assign(filter, orderListFilters(req.query));
+  const orders = await Order.find(filter)
+    .populate('customerId', 'name email')
+    .populate('assignedEmployee', 'name')
+    .sort('-createdAt');
   res.json(orders);
 };
 
+/**
+ * GET /api/retail/customers/:id/latest-passengers?excludeOrder=
+ * v65.1: passengers from this customer's MOST RECENT eligible order (one that has
+ * passengers), for auto-filling a new Retail booking. Org-scoped, staff-only,
+ * single query (no N+1). Returns only the supported passenger fields.
+ */
+export const latestPassengers = async (req, res) => {
+  const filter = scopeToOrg({ module: 'RETAIL', customerId: req.params.id, 'services.passengers.0': { $exists: true } }, req);
+  if (req.query.excludeOrder) filter._id = { $ne: req.query.excludeOrder };
+  // Scan a few most-recent orders (newest first, _id as the tie-breaker) and return
+  // the first that actually has a NAMED passenger.
+  const orders = await Order.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(5)
+    .select('orderNo invoiceNo createdAt services.serviceType services.passengers')
+    .lean();
+  for (const o of orders) {
+    const passengers = extractOrderPassengers(o);
+    if (passengers.length) {
+      return res.json({ sourceOrder: { id: o._id, no: o.orderNo || o.invoiceNo || '', date: o.createdAt }, passengers });
+    }
+  }
+  return res.json({ sourceOrder: null, passengers: [] });
+};
+
 export const getOrder = async (req, res) => {
-  const order = await Order.findById(req.params.id).populate('customerId');
+  const order = await Order.findById(req.params.id)
+    .populate('customerId').populate('assignedEmployee', 'name').populate('companyMasterId', 'name');
   if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
   // A retail customer may only open their OWN order (not another customer's in the same org).
   if (req.user.role === ROLES.RETAIL_CUSTOMER) {
     const ownerId = String(order.customerId?._id || order.customerId || '');
     if (ownerId !== String(req.user.customerId)) return res.status(404).json({ message: 'Order not found' });
+  } else if (!(await canSeeOrder(order, req))) {
+    // req: an employee cannot open an order that isn't assigned to them or a subordinate.
+    return res.status(404).json({ message: 'Order not found' });
   }
   const payments = await Payment.find({ orderId: order._id }).sort('createdAt');
   res.json({ order, payments });
@@ -185,7 +223,17 @@ export const createOrder = async (req, res) => {
     if (err) return res.status(400).json({ message: err });
   }
 
+  // v64: Retail bookings require passenger details (≥1 named passenger per service).
+  const paxErr = validateBookingPassengers(services);
+  if (paxErr) return res.status(400).json({ message: paxErr });
+
   const t = await buildOrderServices(services || [], invoiceType);
+
+  // req: validate & resolve assigned employee + company master (both optional).
+  const asn = await resolveAssignedEmployee(req, req.body.assignedEmployee);
+  if (!asn.ok) return res.status(400).json({ message: asn.message });
+  const cm = await resolveCompanyMaster(req, req.body.companyMasterId);
+  if (!cm.ok) return res.status(400).json({ message: cm.message });
 
   const orgId = await resolveOrgId(req);
   const order = await Order.create({
@@ -194,6 +242,8 @@ export const createOrder = async (req, res) => {
     services: t.services,
     invoiceType: t.invoiceType,
     createdBy: req.user._id,
+    assignedEmployee: asn.value,
+    companyMasterId: cm.value,
     organizationId: orgId,
   });
   await logActivity(req, {
@@ -206,18 +256,39 @@ export const createOrder = async (req, res) => {
 export const updateOrder = async (req, res) => {
   const order = await Order.findById(req.params.id);
   if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
-  // req #1: editing is only allowed BEFORE the invoice is generated. Enforced on the
-  // backend (not just hidden in the UI) so the restriction can't be bypassed by a direct
-  // API request. A cancelled order is likewise read-only.
-  if (order.invoiceGenerated)
-    return res.status(400).json({ message: 'This order cannot be edited because its invoice has already been generated.' });
+  // req: an employee can only edit an order assigned to them or a subordinate.
+  if (!(await canSeeOrder(order, req))) return res.status(404).json({ message: 'Order not found' });
+  // req: after an invoice is generated, the ASSIGNED EMPLOYEE can no longer edit the order,
+  // but an authorized MANAGER/ADMIN still can. We never modify the issued invoice itself.
+  if (order.invoiceGenerated && !(await isManagerUser(req.user)))
+    return res.status(400).json({ message: 'This order already has an invoice; only a manager can edit it now.' });
   if (order.cancelled)
     return res.status(400).json({ message: 'This order has been cancelled and can no longer be edited.' });
+  if (order.clubbed)
+    return res.status(400).json({ message: 'This order was clubbed into a combined invoice and can no longer be edited.' });
+
+  // req: assignment + company master changes (optional).
+  if (req.body.assignedEmployee !== undefined) {
+    const asn = await resolveAssignedEmployee(req, req.body.assignedEmployee);
+    if (!asn.ok) return res.status(400).json({ message: asn.message });
+    order.assignedEmployee = asn.value;
+  }
+  if (req.body.companyMasterId !== undefined) {
+    const cm = await resolveCompanyMaster(req, req.body.companyMasterId);
+    if (!cm.ok) return res.status(400).json({ message: cm.message });
+    order.companyMasterId = cm.value;
+  }
+
   const { services, invoiceType, isPackage } = req.body;
   const wantPackage = isPackage === undefined ? order.isPackage : !!isPackage;
   if (services && wantPackage) {
     const err = await validatePackage(services);
     if (err) return res.status(400).json({ message: err });
+  }
+  // v64: enforce passenger details on edit too (Retail).
+  if (services) {
+    const paxErr = validateBookingPassengers(services);
+    if (paxErr) return res.status(400).json({ message: paxErr });
   }
   if (services) {
     const t = await buildOrderServices(services, invoiceType || order.invoiceType);
@@ -305,6 +376,9 @@ export const addPayment = async (req, res) => {
   const { amount, mode, type, paidByCustomer } = req.body;
   const order = await Order.findById(req.params.id);
   if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
+  // v65: a clubbed (superseded) invoice no longer carries a receivable — record the payment
+  // against the consolidated invoice instead.
+  if (order.clubbed) return res.status(400).json({ message: 'This invoice was clubbed into a consolidated invoice. Record the payment against the consolidated invoice.' });
 
   const payment = await Payment.create({
     module: 'RETAIL', orderId: order._id, amount, mode, type,
@@ -342,6 +416,8 @@ export const deleteOrder = async (req, res) => {
   // backend so it cannot be bypassed through a direct API call.
   if (existing.invoiceGenerated)
     return res.status(400).json({ message: 'An order with a generated invoice cannot be deleted (kept for audit/reporting).' });
+  if (existing.clubbed)
+    return res.status(400).json({ message: 'This order was clubbed into a combined invoice and cannot be deleted.' });
   if (existing.cancelled)
     return res.status(400).json({ message: 'A cancelled order cannot be deleted (kept for audit/reporting).' });
   await Order.findByIdAndDelete(req.params.id);

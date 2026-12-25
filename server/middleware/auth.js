@@ -74,3 +74,37 @@ export const can = (menuKey, action) => (req, res, next) => {
   if (hasPermission(req.user, menuKey, action)) return next();
   return res.status(403).json({ message: `Forbidden: you lack '${action}' permission for this menu.` });
 };
+
+/**
+ * Employee hierarchy (Main Admin → Manager → Employee).
+ * Returns the set of user ids whose work the given user may SEE/manage:
+ *   - SUPER_ADMIN / COMPANY_OWNER: null  → "everyone" (no restriction).
+ *   - EMPLOYEE: [self, ...all recursive subordinates via reportsTo] within the same org.
+ * Breadth-first walk with a visited guard, so circular links can never loop forever.
+ */
+export const subordinateUserIds = async (user) => {
+  if (!user) return [];
+  if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.COMPANY_OWNER) return null;
+  const orgFilter = user.organizationId ? { organizationId: user.organizationId } : {};
+  const seen = new Set([String(user._id)]);
+  let frontier = [user._id];
+  while (frontier.length) {
+    const kids = await User.find({ ...orgFilter, reportsTo: { $in: frontier } }).select('_id').lean();
+    const next = [];
+    for (const k of kids) {
+      const id = String(k._id);
+      if (!seen.has(id)) { seen.add(id); next.push(k._id); }
+    }
+    frontier = next;
+  }
+  return [...seen];
+};
+
+// An "authorized manager" may edit orders even after invoice generation (req).
+// True for SUPER_ADMIN, COMPANY_OWNER, or any EMPLOYEE whose DESIGNATION is MANAGER (req #3:
+// designation controls the Manager-vs-Employee order-editing rules).
+export const isManagerUser = async (user) => {
+  if (!user) return false;
+  if (user.role === ROLES.SUPER_ADMIN || user.role === ROLES.COMPANY_OWNER) return true;
+  return user.designation === 'MANAGER';
+};

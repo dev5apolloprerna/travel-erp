@@ -26,6 +26,9 @@ const companySchema = new mongoose.Schema(
     state: { type: String, default: '' },     // drives CGST+SGST vs IGST
     stateCode: { type: String, default: '' },
     creditTerms: { type: String, default: 'None' },
+    // Tally-style extended master details (all OPTIONAL), grouped as
+    // { account, contact, gst, bank, other }. Primary field (name) stays the only mandatory one.
+    tally: { type: mongoose.Schema.Types.Mixed, default: {} },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     // Tenant/organization this B2B company belongs to (3-layer structure).
     // Optional + backfilled; enables Company Owner data isolation (req #7).

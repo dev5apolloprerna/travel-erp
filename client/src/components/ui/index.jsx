@@ -175,3 +175,6 @@ export function Toggle({ checked, onChange, label }) {
     </label>
   );
 }
+
+// Global toast notifications
+export { ToastProvider, useToast, toastBus } from './Toast.jsx';

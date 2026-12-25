@@ -16,6 +16,11 @@ const customerSchema = new mongoose.Schema(
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', default: null },
     isActive: { type: Boolean, default: true },
 
+    // Tally-style extended master details (all OPTIONAL). Stored as a flexible object so new
+    // optional fields need no schema change: grouped as { account, contact, gst, bank, other }.
+    // Primary fields above (name, email) remain the only mandatory ones.
+    tally: { type: mongoose.Schema.Types.Mixed, default: {} },
+
     // customer-level documents (any type: PAN, Aadhar, Passport, photo...)
     documents: [documentSchema],
 

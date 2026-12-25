@@ -47,6 +47,7 @@ r.delete('/passengers/:id', can('fit-doctors', 'DELETE'), pax.deletePassenger);
 // orders
 r.get('/orders', c.listOrders);
 r.post('/orders', can('fit-orders', 'CREATE'), c.createOrder);
+r.post('/orders/club', can('fit-orders', 'CREATE'), c.clubOrders);   // Task 3: club Society orders
 r.get('/orders/:id', c.getOrder);
 r.put('/orders/:id/cancel', can('fit-orders', 'EDIT'), c.cancelOrder);   // req #3: cancel + credit note
 r.delete('/orders/:id', can('fit-orders', 'DELETE'), c.deleteOrder);

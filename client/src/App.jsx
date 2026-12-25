@@ -54,6 +54,7 @@ import OurTeamMaster from './pages/cms/OurTeamMaster';
 import TravelInspirationList from './pages/cms/TravelInspirationList';
 import CustomizeTripList from './pages/cms/CustomizeTripList';
 import InvoiceGenerate from './pages/invoice/InvoiceGenerate';
+import Push360Bifurcation from './pages/invoice/Push360Bifurcation';
 
 import B2BBookingFlow from './pages/b2b/BookingFlow';
 import FitBookingFlow from './pages/fit/BookingFlow';
@@ -65,6 +66,7 @@ import MemberPortal from './pages/portal/MemberPortal';
 import MainCompanies from './pages/org/MainCompanies';
 import SupplierInvoices from './pages/org/SupplierInvoices';
 import CreditNotes from './pages/invoice/CreditNotes';
+import ClubInvoices from './pages/invoice/ClubInvoices';
 import ActivityLogs from './pages/admin/ActivityLogs';
 import ReportsHub from './pages/reports/ReportsHub';
 import ReportView from './pages/reports/ReportView';
@@ -185,12 +187,14 @@ export default function App() {
 
         {/* Invoice generation — shared by all three modules */}
         <Route path="invoices/:orderId/generate" element={<InvoiceGenerate />} />
+        <Route path="invoices/:orderId/push360" element={<Push360Bifurcation />} />
 
         <Route path="settings/company" element={<CompanyProfile />} />
         <Route path="admin/employees" element={<EmployeeListAdmin />} />
         <Route path="org/main-companies" element={<MainCompanies />} />
         <Route path="org/supplier-invoices" element={<SupplierInvoices />} />
         <Route path="invoices/credit-notes" element={<CreditNotes />} />
+        <Route path="invoices/club" element={<SAOnly><ClubInvoices /></SAOnly>} />
         <Route path="activity-logs" element={<ActivityLogs />} />
 
         {/* Reports module (v60) — Super Admin only. See menuConfig/reportRoutes
@@ -246,6 +250,7 @@ export default function App() {
         <Route path="admin/employees/new" element={<EmployeeForm />} />
         <Route path="admin/employees/:id" element={<EmployeeForm />} />
         <Route path="invoices/:orderId/generate" element={<InvoiceGenerate />} />
+        <Route path="invoices/:orderId/push360" element={<Push360Bifurcation />} />
 
         {/* The old HR-only Employee master form is retired — the Company Owner uses the
             SAME login-User Employee form as the Super Admin (#1/#6). Redirect stale links. */}

@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/client';
 import { PageHeader, Card, Field, Input, Select, Textarea } from '../../components/ui';
+import TallyFields from '../../components/TallyFields';
 import { useShellBase } from '../../hooks/useShellBase';
 
 export default function CompanyForm() {
   const nav = useNavigate();
   const base = useShellBase();
-  const [form, setForm] = useState({ name: '', gst: '', contactPerson: '', contactNumber: '', email: '', billingAddress: '', creditTerms: 'None' });
+  const [form, setForm] = useState({ name: '', gst: '', contactPerson: '', contactNumber: '', email: '', billingAddress: '', creditTerms: 'None', tally: {} });
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
   const save = async () => {
@@ -16,7 +17,7 @@ export default function CompanyForm() {
   };
 
   return (
-    <div className="max-w-2xl">
+    <div className="w-full">
       <PageHeader eyebrow="B2B" title="New company" />
       <Card title="Company details">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -32,6 +33,7 @@ export default function CompanyForm() {
           </Field>
           <div className="sm:col-span-2"><Field label="Billing address"><Textarea rows={2} value={form.billingAddress} onChange={set('billingAddress')} /></Field></div>
         </div>
+        <TallyFields value={form.tally || {}} onChange={(tally) => setForm((f) => ({ ...f, tally }))} />
         <div className="mt-5 flex gap-2">
           <button onClick={save} className="btn-primary">Save company</button>
           <button onClick={() => nav(`${base}/b2b/companies`)} className="btn-ghost">Cancel</button>

@@ -7,7 +7,9 @@ import CreditNote from '../models/CreditNote.js';
 import { ensureCreditNoteForOrder } from '../services/creditNoteService.js';
 import { buildInvoicePdf, invoiceToBuffer } from '../utils/invoicePdf.js';
 import { sendMail } from '../utils/mailer.js';
-import { ownsOrg } from '../middleware/auth.js';
+import { ownsOrg, scopeToOrg } from '../middleware/auth.js';
+import { push360Calc } from '../utils/push360.js';
+import { resolveOrgId } from '../utils/orgContext.js';
 import { computeService, applyFooter } from '../invoiceCalc.js';
 import { SERVICE_CHARGES } from '../invoiceCalc.js';
 import { logActivity } from '../utils/activityLog.js';
@@ -19,6 +21,8 @@ const footerFields = (t) => ({
   tcsAmount: t.tcsAmount,
   govtTaxAmount: t.govtTaxAmount,
   serviceChargeAmount: t.serviceChargeAmount,   // req #7
+  invoiceGstPercent: t.gstPercent || 0,         // BNL GST (exclusive) — stored separately
+  invoiceGstAmount: t.gstAmount || 0,
   netInvoiceAmount: t.netInvoiceAmount,
 });
 
@@ -41,6 +45,12 @@ const loadInvoiceData = async (orderId) => {
   const settings = await Settings.getSettings();
   return { order, party, settings };
 };
+
+// Who the invoice is BILLED TO. Defaults to the order's own customer/company party,
+// but when a B2B company was selected as the recipient, use its stored snapshot so the
+// PDF/email bill the company (historical accuracy) without touching order ownership.
+const resolveBillParty = (order, rawParty) =>
+  (order?.invoiceBillTo && order.invoiceBillTo.type === 'COMPANY') ? order.invoiceBillTo : rawParty;
 
 /**
  * Resolve the invoice prefix for an order from its service.
@@ -85,6 +95,7 @@ export const downloadInvoice = async (req, res) => {
 
   await ensureInvoiceNo(data.order);
 
+  data.party = resolveBillParty(data.order, data.party);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${data.order.invoiceNo}.pdf"`);
   buildInvoicePdf(data, res);
@@ -96,6 +107,7 @@ export const previewInvoice = async (req, res) => {
   if (!data || !ownsOrg(data.order, req)) return res.status(404).json({ message: 'Order not found' });
 
   await ensureInvoiceNo(data.order);
+  data.party = resolveBillParty(data.order, data.party);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${data.order.invoiceNo}.pdf"`);
   buildInvoicePdf(data, res);
@@ -106,8 +118,11 @@ export const emailInvoice = async (req, res) => {
   const data = await loadInvoiceData(req.params.orderId);
   if (!data || !ownsOrg(data.order, req)) return res.status(404).json({ message: 'Order not found' });
 
-  const { order, party, settings } = data;
+  const { order, settings } = data;
   await ensureInvoiceNo(order);
+
+  const party = resolveBillParty(order, data.party);
+  data.party = party;                                   // bill the chosen recipient in the PDF
 
   const to = req.body.to || party?.email;
   if (!to) return res.status(400).json({ message: 'No recipient email found for this order' });
@@ -157,12 +172,38 @@ export const computeInvoiceTotals = (charges = {}, footer = {}) => {
 };
 
 // GET /api/invoices/:orderId  -> order + party (works for retail/b2b/society)
+// Stage 2 (BNL → 360): save the 360 bifurcation against an already-generated BNL invoice.
+// Computes the split on the backend (decimal-safe) and stores BNL + 360 data SEPARATELY on
+// the order. Idempotent — re-submitting just updates the 360 figures (no duplicate invoice).
+export const savePush360 = async (req, res) => {
+  const order = await Order.findById(req.params.orderId);
+  if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
+  if (!order.invoiceGenerated) return res.status(400).json({ message: 'Generate the original BNL invoice first.' });
+
+  const basicPurchase = Number(req.body.basicPurchase) || 0;
+  const bnlMarkup = Number(req.body.bnlMarkup) || 0;
+  const serviceCharge = Number(req.body.serviceCharge) || 0;
+  const grRaw = Number(req.body.gstRate);
+  const gstRate = isNaN(grRaw) ? 18 : grRaw;
+
+  // Reject negative/invalid inputs (no negative amounts allowed).
+  if (basicPurchase < 0 || bnlMarkup < 0 || serviceCharge < 0 || gstRate < 0) {
+    return res.status(400).json({ message: 'Push to 360 amounts cannot be negative.' });
+  }
+  const calc = push360Calc({ basicPurchase, bnlMarkup, serviceCharge, gstRate });
+
+  // BNL original totals are preserved separately (order.netInvoiceAmount etc. are untouched).
+  order.push360 = { ...calc, bnlNetAmount: order.netInvoiceAmount, generatedAt: new Date() };
+  await order.save();
+  res.json({ ok: true, push360: order.push360, invoiceNo: order.invoiceNo });
+};
+
 export const getForInvoice = async (req, res) => {
   const data = await loadInvoiceData(req.params.orderId);
   if (!data || !ownsOrg(data.order, req)) return res.status(404).json({ message: 'Order not found' });
   // Tell the screen which service calculator + charge heads to render.
   const serviceType = (data.order.services?.[0]?.serviceType || 'FLIGHT').toUpperCase();
-  const def = SERVICE_CHARGES[serviceType] || SERVICE_CHARGES.FLIGHT;
+  const def = SERVICE_CHARGES[serviceType] || SERVICE_CHARGES.GENERAL;
   // req #3: for a package order, the screen enters one amount per included service instead of the
   // service-charge grid. Expose the included services so the client can render that breakdown.
   const packageServices = (data.order.services || []).map((s, i) => ({
@@ -202,6 +243,33 @@ export const generateInvoiceNo = async (req, res) => {
     return res.status(400).json({ message: 'This order has been cancelled and cannot be invoiced.' });
   if (order.invoiceCancelled)
     return res.status(400).json({ message: 'This invoice was cancelled (a credit note was raised) and cannot be regenerated.' });
+  // v68: a source order that has been clubbed is billed through its consolidated (club) order.
+  if (order.clubbed)
+    return res.status(400).json({ message: 'This order was clubbed into a combined invoice. Generate the invoice on the clubbed (consolidated) order instead.' });
+
+  // ---- Invoice Bill-To recipient (Customer or a selected B2B Company) ----
+  // Only the invoice recipient changes; the order's own customerId/companyId are untouched.
+  // Applies to both package and normal invoices (both save via ensureInvoiceNo below).
+  const billTo = req.body.billTo;
+  if (billTo && billTo.type === 'COMPANY' && billTo.companyId) {
+    const company = await Company.findById(billTo.companyId);
+    if (!company || !ownsOrg(company, req)) {
+      return res.status(400).json({ message: 'Invalid or unauthorized company selected for Bill To' });
+    }
+    if (company.isActive === false) {
+      return res.status(400).json({ message: 'Selected Bill To company is inactive.' });
+    }
+    order.invoiceBillTo = {                        // snapshot for historical accuracy
+      type: 'COMPANY', companyId: company._id,
+      name: company.name, gst: company.gst || '',
+      contactPerson: company.contactPerson || '', contactNumber: company.contactNumber || '',
+      email: company.email || '', billingAddress: company.billingAddress || '',
+      city: company.city || '', state: company.state || '', stateCode: company.stateCode || '',
+    };
+  } else if (billTo && billTo.type === 'CUSTOMER') {
+    order.invoiceBillTo = null;                    // explicitly bill the order's own customer
+  }
+  // (billTo omitted → leave any existing selection unchanged, preserving invoice history)
 
   // req #3: a PACKAGE order is billed as one amount per included service. The gross is the sum of
   // those per-service amounts (recomputed on the backend — client totals are never trusted); the
@@ -218,7 +286,7 @@ export const generateInvoiceNo = async (req, res) => {
     if (lines.some((l) => l.amount < 0))
       return res.status(400).json({ message: 'Package service amounts cannot be negative.' });
     const grossTotal = round2(lines.reduce((sum, l) => sum + l.amount, 0));
-    const t = applyFooter(grossTotal, req.body);   // reuse the shared footer math
+    const t = applyFooter(grossTotal, req.body, 0);   // package has no separable BNL markup → no BNL GST
     order.invoicePackageLines = lines;
     order.invoiceCharges = {};
     order.grossTotal = grossTotal;
@@ -264,6 +332,13 @@ export const generateInvoiceNo = async (req, res) => {
     Object.assign(order, footerFields(t));
   }
 
+  // req #6: store Push-to-360 bifurcation inputs (display-only; no effect on charge/tax math).
+  if (req.body.push360 && typeof req.body.push360 === 'object') {
+    const bp = Number(req.body.push360.basicPurchase) || 0;
+    const gr = Number(req.body.push360.gstRate);
+    order.push360 = { basicPurchase: bp, gstRate: isNaN(gr) ? 18 : gr };
+  }
+
   order.serviceCalcType = serviceType;
   order.totalAmount = order.netInvoiceAmount;   // keep legacy total in sync for lists/portal
   order.invoiceGenerated = true;
@@ -296,6 +371,10 @@ export const cancelInvoice = async (req, res) => {
   if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
   if (!order.invoiceGenerated)
     return res.status(400).json({ message: 'This order has no generated invoice to cancel.' });
+  // v65: a clubbed (superseded) source invoice can't be cancelled on its own — act on its
+  // consolidated invoice instead.
+  if (order.clubbed)
+    return res.status(400).json({ message: 'This invoice was clubbed into a consolidated invoice and cannot be cancelled directly.' });
   // Idempotency: if already cancelled, return the existing credit note instead of raising a new one
   // (prevents duplicate credit notes when the action is triggered more than once).
   if (order.invoiceCancelled) {
@@ -379,4 +458,168 @@ export const downloadCreditNote = async (req, res) => {
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${cn.creditNoteNo}.pdf"`);
   buildInvoicePdf({ order, settings: data.settings, party: data.party, docTitle: 'CREDIT NOTE' }, res);
+};
+
+// =============================================================================
+//  MULTI-INVOICE CLUBBING (v65)
+// -----------------------------------------------------------------------------
+//  Consolidate several eligible invoices into ONE new invoice. Business rules
+//  (confirmed with the client):
+//   - Model: SUPERSEDE & LOCK. Sources are kept for audit, flagged `clubbed`,
+//     locked, and removed from outstanding; the consolidated invoice carries the
+//     combined receivable and links back to its sources (full traceability).
+//   - Eligibility: same party (customer or company); invoice generated; NOT
+//     cancelled / invoice-cancelled; NO credit note; NOT already clubbed and NOT
+//     itself a consolidated invoice; NOT already fully PAID (UNPAID/PARTIAL only).
+//     Partial payments carry over to the consolidated invoice's paid amount.
+//   - No revenue/GST/payment double counting: reports exclude clubbed sources and
+//     count only the consolidated invoice (whose figures are the sum of sources).
+// =============================================================================
+
+const partyKeyOf = (o) => (o.customerId ? `C:${o.customerId}` : (o.companyId ? `B:${o.companyId}` : 'NONE'));
+
+/**
+ * Why (if at all) an ORDER is ineligible for Club Invoice. Returns a string or null.
+ * v68 rule: a club invoice combines created-but-NOT-yet-invoiced, UNPAID orders of the
+ * same customer/company. Orders that already have an invoice are never eligible.
+ */
+const clubbingIssue = (o) => {
+  if (o.invoiceGenerated) return 'already has an invoice';
+  if (o.cancelled) return 'is cancelled';
+  if (o.onHold) return 'is on hold';
+  if (o.clubbed) return 'is already clubbed';
+  if (o.isClubbedInvoice) return 'is a consolidated (club) order';
+  // Unpaid only — a partially/fully paid order is excluded (partial is NOT treated as unpaid).
+  if ((o.paidAmount || 0) > 0 || (o.status && o.status !== 'UNPAID')) return 'is not unpaid';
+  return null;
+};
+
+/**
+ * GET /api/invoices  — list created-but-uninvoiced, unpaid ORDERS for the Club Invoice UI.
+ * Query: customerId?, companyId?, clubbableOnly=1 (exclude ineligible).
+ */
+export const listInvoices = async (req, res) => {
+  const filter = scopeToOrg({
+    invoiceGenerated: { $ne: true },      // no invoice generated yet
+    cancelled: { $ne: true },
+    isClubbedInvoice: { $ne: true },      // hide consolidated draft orders themselves
+  }, req);
+  if (req.query.customerId) filter.customerId = req.query.customerId;
+  if (req.query.companyId) filter.companyId = req.query.companyId;
+  const rows = await Order.find(filter)
+    .populate('customerId', 'name')
+    .populate('companyId', 'name')
+    .sort({ createdAt: -1 })
+    .lean();
+  const out = rows
+    .map((o) => {
+      const issue = clubbingIssue(o);
+      const svc = (o.services || []).map((s) => s.serviceType).filter(Boolean);
+      return {
+        _id: o._id,
+        orderNo: o.orderNo || '',
+        date: o.createdAt,
+        module: o.module,
+        party: o.customerId?.name || o.companyId?.name || '—',
+        partyKey: partyKeyOf(o),
+        services: svc.join(', ') || '—',
+        serviceCount: svc.length,
+        status: o.status || 'UNPAID',
+        clubbed: !!o.clubbed,
+        clubbedIntoId: o.clubbedIntoId || null,
+        clubbable: !issue,
+        reason: issue,
+      };
+    })
+    .filter((r) => (req.query.clubbableOnly ? r.clubbable : true));
+  res.json(out);
+};
+
+/**
+ * POST /api/invoices/club  { orderIds: [...] }  — club multiple uninvoiced, unpaid orders
+ * of the SAME customer/company into ONE consolidated PACKAGE order. That order is then
+ * invoiced once through the normal invoice-generation screen (amounts entered there, reusing
+ * the existing package pricing/tax/discount calculation) — so no accounting logic is duplicated
+ * and single-invoice generation is untouched. Super-Admin only (see route).
+ *
+ * Integrity: the source orders are locked (`clubbed` + `clubbedIntoId`) so they can't be
+ * invoiced or clubbed again; the lock is re-checked atomically (updateMany with the eligibility
+ * filter) to reject simultaneous/duplicate requests, with a compensating rollback on failure.
+ */
+export const clubInvoices = async (req, res) => {
+  const ids = Array.isArray(req.body?.orderIds) ? [...new Set(req.body.orderIds.map(String))] : [];
+  if (ids.length < 2) return res.status(400).json({ message: 'Select at least two orders to club.' });
+
+  // Load all sources (org-scoped) and validate as a set.
+  const sources = await Order.find(scopeToOrg({ _id: { $in: ids } }, req));
+  if (sources.length !== ids.length) return res.status(400).json({ message: 'One or more selected orders could not be found.' });
+
+  for (const o of sources) {
+    const issue = clubbingIssue(o);
+    if (issue) return res.status(400).json({ message: `Order ${o.orderNo} ${issue} and cannot be clubbed.` });
+  }
+  // All must share the same party (no mixing customers, and no mixing Retail with B2B) and module.
+  const partyKey = partyKeyOf(sources[0]);
+  if (partyKey === 'NONE') return res.status(400).json({ message: 'Selected orders have no customer/company to club under.' });
+  if (!sources.every((o) => partyKeyOf(o) === partyKey)) {
+    return res.status(400).json({ message: 'All selected orders must belong to the same customer or B2B company.' });
+  }
+  const module = sources[0].module;
+  if (!sources.every((o) => o.module === module)) {
+    return res.status(400).json({ message: 'All selected orders must be of the same booking type.' });
+  }
+
+  // Build a consolidated PACKAGE order holding every source service line (no amounts yet —
+  // those are entered when its invoice is generated, exactly like any other package order).
+  const base = sources[0];
+  const consolidated = {
+    module,
+    customerId: base.customerId || undefined,
+    companyId: base.companyId || undefined,
+    requestedByMemberId: base.requestedByMemberId || undefined,
+    isPackage: true,
+    isClubbedInvoice: true,
+    clubbedFromIds: sources.map((o) => o._id),
+    clubbedFromNos: sources.map((o) => o.orderNo).filter(Boolean),
+    invoiceType: base.invoiceType,
+    createdBy: req.user._id,
+    organizationId: base.organizationId || await resolveOrgId(req),
+    services: [],
+    invoiceNotes: `Club invoice of orders: ${sources.map((o) => o.orderNo).filter(Boolean).join(', ')}`,
+  };
+  for (const o of sources) {
+    for (const s of (o.services || [])) {
+      const line = (s.toObject ? s.toObject() : { ...s });
+      delete line._id;
+      line._sourceOrderNo = o.orderNo;       // traceability back to the source order
+      consolidated.services.push(line);
+    }
+  }
+
+  // Persist: create the consolidated order, then lock the sources. The updateMany filter
+  // re-asserts eligibility (still uninvoiced + unclubbed) so concurrent/duplicate submits fail.
+  let created;
+  try {
+    created = await Order.create(consolidated);
+    const stamp = { clubbed: true, clubbedAt: new Date(), clubbedIntoId: created._id };
+    const upd = await Order.updateMany(
+      scopeToOrg({ _id: { $in: sources.map((o) => o._id) }, invoiceGenerated: { $ne: true }, clubbed: { $ne: true } }, req),
+      { $set: stamp },
+    );
+    if (upd.modifiedCount !== sources.length) throw new Error('source-lock-mismatch');
+  } catch (err) {
+    if (created?._id) await Order.deleteOne({ _id: created._id }).catch(() => {});
+    await Order.updateMany({ clubbedIntoId: created?._id }, { $set: { clubbed: false, clubbedAt: null, clubbedIntoId: null } }).catch(() => {});
+    return res.status(409).json({ message: 'Could not club the selected orders — one may have just been invoiced or clubbed. No changes were applied; please refresh and retry.' });
+  }
+
+  await logActivity(req, {
+    action: 'CLUB_ORDERS', module: 'Order', recordId: created._id, recordLabel: created.orderNo,
+    message: `Clubbed ${sources.length} orders into ${created.orderNo} for a single invoice`,
+    meta: { sources: consolidated.clubbedFromNos },
+  });
+  res.status(201).json({
+    message: `Clubbed ${sources.length} orders. Enter the amounts to generate the combined invoice.`,
+    order: { _id: created._id, orderNo: created.orderNo, isPackage: true },
+  });
 };

@@ -86,7 +86,7 @@ export const buildInvoicePdf = ({ order, settings, party, docTitle = 'TAX INVOIC
   // stored charge heads with their service labels.
   y += 45;
   const svc = (order.serviceCalcType || order.services?.[0]?.serviceType || 'FLIGHT').toUpperCase();
-  const def = SERVICE_CHARGES[svc] || SERVICE_CHARGES.FLIGHT;
+  const def = SERVICE_CHARGES[svc] || SERVICE_CHARGES.GENERAL;
   let chargeRows;
   if (Array.isArray(order.pdfLines)) {
     // Generic line-item source (e.g. Supplier Invoices, req #5) — reuses this whole
@@ -134,6 +134,7 @@ export const buildInvoicePdf = ({ order, settings, party, docTitle = 'TAX INVOIC
 
   row('Gross Total', money(order.grossTotal), true);
   if (order.discountAmount) row('Discount', `- ${money(order.discountAmount)}`);
+  if (order.invoiceGstAmount) row(`GST (${order.invoiceGstPercent || 0}%)`, `+ ${money(order.invoiceGstAmount)}`);  // BNL GST (exclusive), shown separately
   if (order.tdsAmount) row('TDS', `- ${money(order.tdsAmount)}`);
   if (order.tcsAmount) row('TCS', `- ${money(order.tcsAmount)}`);
   if (order.govtTaxAmount) row('Govt Tax', `+ ${money(order.govtTaxAmount)}`);
@@ -145,6 +146,22 @@ export const buildInvoicePdf = ({ order, settings, party, docTitle = 'TAX INVOIC
   if (order.module === 'RETAIL' && order.paidAmount) {
     row('Paid', money(order.paidAmount));
     row('Balance Due', money((order.netInvoiceAmount || 0) - (order.paidAmount || 0)), true);
+  }
+
+  // ---------- 360 bifurcation (shown separately from the BNL totals above) ----------
+  // Two separate GSTs: BNL Markup GST and 360 Service Charge GST. GST is never on Basic Purchase.
+  const p = order.push360;
+  if (p && p.finalSellingPrice) {
+    y += 10;
+    doc.fillColor(INK).font('Helvetica-Bold').fontSize(9).text('360 Bifurcation', 300, y); y += 14;
+    row('Basic Purchase', money(p.basicPurchase));
+    row('BNL Markup', money(p.bnlMarkup));
+    row('BNL Markup GST', money(p.bnlMarkupGst));
+    row('Total Purchase Price', money(p.totalPurchasePrice), true);
+    row('360 Service Charge', money(p.serviceCharge));
+    row('360 Service Charge GST', money(p.serviceChargeGst));
+    row('Total 360 Markup', money(p.total360Markup), true);
+    row('Final Selling Price', money(p.finalSellingPrice), true);
   }
 
   // ---------- Bank + footer ----------

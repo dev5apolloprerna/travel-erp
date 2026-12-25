@@ -10,17 +10,23 @@ const n = (v) => {
 const round2 = (v) => Math.round((n(v)) * 100) / 100;
 
 // Common footer applied to every service's grossTotal.
-export const applyFooter = (grossTotal, footer = {}) => {
+// `gstBase` = the BNL MARKUP total (the only GST taxable base). GST is charged on the markup
+// alone, NEVER on the Basic Purchase / charges. Callers pass markupTotal here.
+export const applyFooter = (grossTotal, footer = {}, gstBase = 0) => {
   const discountAmount = n(footer.discountAmount);
   const tdsAmount = n(footer.tdsAmount);
   const tcsAmount = n(footer.tcsAmount);
   const govtTaxAmount = n(footer.govtTaxAmount);
   // req #7: manual 360 service charge entered at billing time. Added to the net.
   const serviceChargeAmount = n(footer.serviceChargeAmount);
+  // BNL GST — EXCLUSIVE, charged ONLY on the BNL markup (gstBase), never on Basic Purchase.
+  const gstPercent = n(footer.gstPercent);
+  const gstTaxable = round2(n(gstBase));
+  const gstAmount = Math.round(gstTaxable * gstPercent / 100);   // INR rounding to the rupee
   const netInvoiceAmount = round2(
-    n(grossTotal) - discountAmount - tdsAmount - tcsAmount + govtTaxAmount + serviceChargeAmount
+    n(grossTotal) - discountAmount + gstAmount - tdsAmount - tcsAmount + govtTaxAmount + serviceChargeAmount
   );
-  return { discountAmount, tdsAmount, tcsAmount, govtTaxAmount, serviceChargeAmount, netInvoiceAmount };
+  return { discountAmount, tdsAmount, tcsAmount, govtTaxAmount, serviceChargeAmount, gstPercent, gstAmount, gstTaxable, netInvoiceAmount };
 };
 
 // ---- Per-service charge-head definitions (keys used on the invoice screen) ----
@@ -72,6 +78,19 @@ export const SERVICE_CHARGES = {
 SERVICE_CHARGES.TRAIN = SERVICE_CHARGES.RAILWAY;
 SERVICE_CHARGES.TAXI = SERVICE_CHARGES.CAB;
 
+// General (non-flight) charge model — used by Dinner and any service that has NO
+// flight-specific heads. Deliberately excludes YQ/YR/K3/OC Tax and Markup YQ so those
+// never leak onto non-flight services. Uses only existing, shared charge keys.
+SERVICE_CHARGES.GENERAL = {
+  charges: ['basic', 'otherTax', 'processingCharges', 'otherCharges'],
+  markups: ['markupBasic', 'markupOther'],
+  labels: {
+    basic: 'Basic', otherTax: 'Other Tax', processingCharges: 'Processing Charges', otherCharges: 'Other Charges',
+    markupBasic: 'Markup Basic', markupOther: 'Markup Other',
+  },
+};
+SERVICE_CHARGES.DINNER = SERVICE_CHARGES.GENERAL;
+
 // Sum a set of head keys from an input object.
 const sumHeads = (obj, keys) => round2(keys.reduce((s, k) => s + n(obj[k]), 0));
 
@@ -86,16 +105,17 @@ export const hotelCalc = (rooms = [], footer = {}) => {
   const totalRoomAmount = round2(perRoom.reduce((s, r) => s + r.roomAmount, 0));
   const totalHotelTax = round2(perRoom.reduce((s, r) => s + r.taxAmount, 0));
   const grossTotal = round2(totalRoomAmount + totalHotelTax);
-  return { perRoom, totalRoomAmount, totalHotelTax, grossTotal, ...applyFooter(grossTotal, footer) };
+  return { perRoom, totalRoomAmount, totalHotelTax, grossTotal, ...applyFooter(grossTotal, footer, 0) };
 };
 
 // ---- Charge+Markup services (Flight, Bus, Railway, Cab, Event, Visa) ----
 export const chargeCalc = (serviceType, charges = {}, footer = {}) => {
-  const def = SERVICE_CHARGES[(serviceType || '').toUpperCase()] || SERVICE_CHARGES.FLIGHT;
+  // No silent fallback to FLIGHT — unknown/non-flight services use the GENERAL model.
+  const def = SERVICE_CHARGES[(serviceType || '').toUpperCase()] || SERVICE_CHARGES.GENERAL;
   const chargesTotal = sumHeads(charges, def.charges);
   const markupTotal = sumHeads(charges, def.markups);
   const grossTotal = round2(chargesTotal + markupTotal);
-  return { chargesTotal, markupTotal, grossTotal, ...applyFooter(grossTotal, footer) };
+  return { chargesTotal, markupTotal, grossTotal, ...applyFooter(grossTotal, footer, markupTotal) };
 };
 
 // Single entry point used by the controller & screen.

@@ -37,6 +37,13 @@ const orderSchema = new mongoose.Schema(
     requestedByMemberId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, // employee who booked
+    // req: the employee this order is ASSIGNED to. Only the assignee + authorized managers/admins
+    // may see/edit it. Defaults to the creator. Separate from createdBy (audit) and from ownership.
+    assignedEmployee: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // req: the Company Master / Organization (e.g. "360 Travel") this order is booked under.
+    // This is the agency's OWN operating entity (Organization model) — NOT the B2B customer
+    // company (companyId) and NOT the invoice Bill-To company (invoiceBillTo).
+    companyMasterId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', default: null },
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', default: null },
     services: [serviceLineSchema],
     documents: [documentSchema],
@@ -95,6 +102,10 @@ const orderSchema = new mongoose.Schema(
     hotelTotalTax: { type: Number, default: 0 },
     // ---- Invoice footer ----
     grossTotal: { type: Number, default: 0 },       // service gross (charges + markup, or hotel grand)
+    // BNL GST on the invoice (exclusive): percentage + computed amount, kept separate from the
+    // service-level cgst/sgst/igst totals above and from the 360 bifurcation GST.
+    invoiceGstPercent: { type: Number, default: 0 },
+    invoiceGstAmount: { type: Number, default: 0 },
     discountAmount: { type: Number, default: 0 },
     tdsAmount: { type: Number, default: 0 },
     govtTaxAmount: { type: Number, default: 0 },
@@ -106,6 +117,16 @@ const orderSchema = new mongoose.Schema(
     netInvoiceAmount: { type: Number, default: 0 }, // Gross - Discount - TDS - TCS + Govt Tax + Service Charge
     invoiceGenerated: { type: Boolean, default: false },
     invoiceNotes: { type: String, default: '' },
+    // Invoice Bill-To recipient. Default (null) bills to the order's own customer.
+    // When a B2B company is chosen, a SNAPSHOT of its billing details is stored here for
+    // historical accuracy. This NEVER changes the order's own customerId/companyId ownership.
+    // Shape: { type:'COMPANY', companyId, name, gst, contactPerson, contactNumber, email,
+    //          billingAddress, city, state, stateCode }
+    invoiceBillTo: { type: mongoose.Schema.Types.Mixed, default: null },
+    // req: "Push to 360" bifurcation inputs (Basic Purchase cost + GST rate). The markup/GST
+    // split is derived from these at display time; stored only so the screen restores them.
+    // Does NOT affect the existing invoice charge/tax calculations or accounting balances.
+    push360: { type: mongoose.Schema.Types.Mixed, default: null },
     // req #7: which party type this invoice bills — keeps the 360 / Company Owner / Employee /
     // Retail / B2B / Society distinction explicit on the record. Stamped server-side at generation.
     billedToType: { type: String, enum: ['RETAIL_CUSTOMER', 'B2B_COMPANY', 'SOCIETY', 'COMPANY_OWNER', ''], default: '' },
@@ -125,6 +146,19 @@ const orderSchema = new mongoose.Schema(
     // RETAIL only: order-level payment tracking (B2B uses company running balance)
     paidAmount: { type: Number, default: 0 },
     status: { type: String, enum: ['UNPAID', 'PARTIAL', 'PAID'], default: 'UNPAID' },
+
+    // ---- Multi-invoice clubbing (v65) ----
+    // A set of eligible invoices can be consolidated into ONE new invoice. The sources are kept for
+    // audit, flagged `clubbed` + locked, and removed from outstanding (they no longer carry a
+    // receivable). The consolidated invoice (`isClubbedInvoice`) carries the combined receivable and
+    // links back to its sources. No revenue/GST/payment is double-counted — reports exclude clubbed
+    // sources and show only the consolidated invoice.
+    clubbed: { type: Boolean, default: false },                  // this invoice was superseded by a consolidated one
+    clubbedAt: { type: Date, default: null },
+    clubbedIntoId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null },
+    isClubbedInvoice: { type: Boolean, default: false },         // this IS a consolidated invoice
+    clubbedFromIds: { type: [mongoose.Schema.Types.ObjectId], ref: 'Order', default: undefined },
+    clubbedFromNos: { type: [String], default: undefined },
 
     // ---- Cancellation (req #2, v32) ----
     // An order may be CANCELLED only AFTER its invoice has been generated. This is a soft
