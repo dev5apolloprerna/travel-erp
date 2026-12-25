@@ -8,6 +8,7 @@ import { ensureCreditNoteForOrder } from '../services/creditNoteService.js';
 import { buildInvoicePdf, invoiceToBuffer } from '../utils/invoicePdf.js';
 import { sendMail } from '../utils/mailer.js';
 import { ownsOrg, scopeToOrg } from '../middleware/auth.js';
+import { push360Calc } from '../utils/push360.js';
 import { resolveOrgId } from '../utils/orgContext.js';
 import { computeService, applyFooter } from '../invoiceCalc.js';
 import { SERVICE_CHARGES } from '../invoiceCalc.js';
@@ -20,6 +21,8 @@ const footerFields = (t) => ({
   tcsAmount: t.tcsAmount,
   govtTaxAmount: t.govtTaxAmount,
   serviceChargeAmount: t.serviceChargeAmount,   // req #7
+  invoiceGstPercent: t.gstPercent || 0,         // BNL GST (exclusive) — stored separately
+  invoiceGstAmount: t.gstAmount || 0,
   netInvoiceAmount: t.netInvoiceAmount,
 });
 
@@ -42,6 +45,12 @@ const loadInvoiceData = async (orderId) => {
   const settings = await Settings.getSettings();
   return { order, party, settings };
 };
+
+// Who the invoice is BILLED TO. Defaults to the order's own customer/company party,
+// but when a B2B company was selected as the recipient, use its stored snapshot so the
+// PDF/email bill the company (historical accuracy) without touching order ownership.
+const resolveBillParty = (order, rawParty) =>
+  (order?.invoiceBillTo && order.invoiceBillTo.type === 'COMPANY') ? order.invoiceBillTo : rawParty;
 
 /**
  * Resolve the invoice prefix for an order from its service.
@@ -86,6 +95,7 @@ export const downloadInvoice = async (req, res) => {
 
   await ensureInvoiceNo(data.order);
 
+  data.party = resolveBillParty(data.order, data.party);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${data.order.invoiceNo}.pdf"`);
   buildInvoicePdf(data, res);
@@ -97,6 +107,7 @@ export const previewInvoice = async (req, res) => {
   if (!data || !ownsOrg(data.order, req)) return res.status(404).json({ message: 'Order not found' });
 
   await ensureInvoiceNo(data.order);
+  data.party = resolveBillParty(data.order, data.party);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${data.order.invoiceNo}.pdf"`);
   buildInvoicePdf(data, res);
@@ -107,8 +118,11 @@ export const emailInvoice = async (req, res) => {
   const data = await loadInvoiceData(req.params.orderId);
   if (!data || !ownsOrg(data.order, req)) return res.status(404).json({ message: 'Order not found' });
 
-  const { order, party, settings } = data;
+  const { order, settings } = data;
   await ensureInvoiceNo(order);
+
+  const party = resolveBillParty(order, data.party);
+  data.party = party;                                   // bill the chosen recipient in the PDF
 
   const to = req.body.to || party?.email;
   if (!to) return res.status(400).json({ message: 'No recipient email found for this order' });
@@ -158,12 +172,38 @@ export const computeInvoiceTotals = (charges = {}, footer = {}) => {
 };
 
 // GET /api/invoices/:orderId  -> order + party (works for retail/b2b/society)
+// Stage 2 (BNL → 360): save the 360 bifurcation against an already-generated BNL invoice.
+// Computes the split on the backend (decimal-safe) and stores BNL + 360 data SEPARATELY on
+// the order. Idempotent — re-submitting just updates the 360 figures (no duplicate invoice).
+export const savePush360 = async (req, res) => {
+  const order = await Order.findById(req.params.orderId);
+  if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
+  if (!order.invoiceGenerated) return res.status(400).json({ message: 'Generate the original BNL invoice first.' });
+
+  const basicPurchase = Number(req.body.basicPurchase) || 0;
+  const bnlMarkup = Number(req.body.bnlMarkup) || 0;
+  const serviceCharge = Number(req.body.serviceCharge) || 0;
+  const grRaw = Number(req.body.gstRate);
+  const gstRate = isNaN(grRaw) ? 18 : grRaw;
+
+  // Reject negative/invalid inputs (no negative amounts allowed).
+  if (basicPurchase < 0 || bnlMarkup < 0 || serviceCharge < 0 || gstRate < 0) {
+    return res.status(400).json({ message: 'Push to 360 amounts cannot be negative.' });
+  }
+  const calc = push360Calc({ basicPurchase, bnlMarkup, serviceCharge, gstRate });
+
+  // BNL original totals are preserved separately (order.netInvoiceAmount etc. are untouched).
+  order.push360 = { ...calc, bnlNetAmount: order.netInvoiceAmount, generatedAt: new Date() };
+  await order.save();
+  res.json({ ok: true, push360: order.push360, invoiceNo: order.invoiceNo });
+};
+
 export const getForInvoice = async (req, res) => {
   const data = await loadInvoiceData(req.params.orderId);
   if (!data || !ownsOrg(data.order, req)) return res.status(404).json({ message: 'Order not found' });
   // Tell the screen which service calculator + charge heads to render.
   const serviceType = (data.order.services?.[0]?.serviceType || 'FLIGHT').toUpperCase();
-  const def = SERVICE_CHARGES[serviceType] || SERVICE_CHARGES.FLIGHT;
+  const def = SERVICE_CHARGES[serviceType] || SERVICE_CHARGES.GENERAL;
   // req #3: for a package order, the screen enters one amount per included service instead of the
   // service-charge grid. Expose the included services so the client can render that breakdown.
   const packageServices = (data.order.services || []).map((s, i) => ({
@@ -207,6 +247,31 @@ export const generateInvoiceNo = async (req, res) => {
   if (order.clubbed)
     return res.status(400).json({ message: 'This order was clubbed into a combined invoice. Generate the invoice on the clubbed (consolidated) order instead.' });
 
+  // ---- Invoice Bill-To recipient (Customer or a selected B2B Company) ----
+  // Only the invoice recipient changes; the order's own customerId/companyId are untouched.
+  // Applies to both package and normal invoices (both save via ensureInvoiceNo below).
+  const billTo = req.body.billTo;
+  if (billTo && billTo.type === 'COMPANY' && billTo.companyId) {
+    const company = await Company.findById(billTo.companyId);
+    if (!company || !ownsOrg(company, req)) {
+      return res.status(400).json({ message: 'Invalid or unauthorized company selected for Bill To' });
+    }
+    if (company.isActive === false) {
+      return res.status(400).json({ message: 'Selected Bill To company is inactive.' });
+    }
+    order.invoiceBillTo = {                        // snapshot for historical accuracy
+      type: 'COMPANY', companyId: company._id,
+      name: company.name, gst: company.gst || '',
+      contactPerson: company.contactPerson || '', contactNumber: company.contactNumber || '',
+      email: company.email || '', billingAddress: company.billingAddress || '',
+      city: company.city || '', state: company.state || '', stateCode: company.stateCode || '',
+    };
+  } else if (billTo && billTo.type === 'CUSTOMER') {
+    order.invoiceBillTo = null;                    // explicitly bill the order's own customer
+  }
+  // (billTo omitted → leave any existing selection unchanged, preserving invoice history)
+
+
   // req #3: a PACKAGE order is billed as one amount per included service. The gross is the sum of
   // those per-service amounts (recomputed on the backend — client totals are never trusted); the
   // usual footer (Discount/TDS/TCS/Govt Tax/Service Charge) then applies.
@@ -222,7 +287,7 @@ export const generateInvoiceNo = async (req, res) => {
     if (lines.some((l) => l.amount < 0))
       return res.status(400).json({ message: 'Package service amounts cannot be negative.' });
     const grossTotal = round2(lines.reduce((sum, l) => sum + l.amount, 0));
-    const t = applyFooter(grossTotal, req.body);   // reuse the shared footer math
+    const t = applyFooter(grossTotal, req.body, 0);   // package has no separable BNL markup → no BNL GST
     order.invoicePackageLines = lines;
     order.invoiceCharges = {};
     order.grossTotal = grossTotal;
@@ -266,6 +331,13 @@ export const generateInvoiceNo = async (req, res) => {
     order.chargesTotal = t.chargesTotal;
     order.markupTotal = t.markupTotal;
     Object.assign(order, footerFields(t));
+  }
+
+  // req #6: store Push-to-360 bifurcation inputs (display-only; no effect on charge/tax math).
+  if (req.body.push360 && typeof req.body.push360 === 'object') {
+    const bp = Number(req.body.push360.basicPurchase) || 0;
+    const gr = Number(req.body.push360.gstRate);
+    order.push360 = { basicPurchase: bp, gstRate: isNaN(gr) ? 18 : gr };
   }
 
   order.serviceCalcType = serviceType;

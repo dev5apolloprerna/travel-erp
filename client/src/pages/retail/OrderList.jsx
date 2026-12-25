@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
-import { PageHeader, Table, EmptyRow, Badge, money, Input } from '../../components/ui';
+import { PageHeader, Table, EmptyRow, Badge, money, Input, Select, Field } from '../../components/ui';
 import { useConfirm } from '../../components/ui/ConfirmDialog';
 import { useShellBase } from '../../hooks/useShellBase';
 
 const MENU = 'retail-orders';   // permission key (req #4)
+// Service options for the list filter (req #3). Matches the app's service types.
+const SERVICE_TYPES = ['FLIGHT', 'HOTEL', 'BUS', 'RAILWAY', 'CAB', 'EVENT', 'VISA', 'DINNER', 'PACKAGE'];
 
 export default function OrderList() {
   const { can } = useAuth();
@@ -23,8 +25,17 @@ export default function OrderList() {
   const base = useShellBase();
   const customerId = params.get('customer');
 
-  const load = () => api.get('/retail/orders', { params: customerId ? { customerId } : {} }).then((r) => setOrders(r.data));
+  // req #3: order list filters (from/to date + service). Combined + server-side.
+  const [filters, setFilters] = useState({ fromDate: '', toDate: '', service: '' });
+  const load = (f = filters) => {
+    const q = { ...(customerId ? { customerId } : {}) };
+    if (f.fromDate) q.fromDate = f.fromDate;
+    if (f.toDate) q.toDate = f.toDate;
+    if (f.service) q.service = f.service;
+    return api.get('/retail/orders', { params: q }).then((r) => setOrders(r.data));
+  };
   useEffect(() => { load(); }, [customerId]);
+  const resetFilters = () => { const f = { fromDate: '', toDate: '', service: '' }; setFilters(f); load(f); };
 
   const del = async (e, o) => {
     e.stopPropagation();
@@ -59,6 +70,22 @@ export default function OrderList() {
       <PageHeader eyebrow="Retail" title="Orders"
         actions={canCreate ? <Link to={`${base}/retail/orders/new`} className="btn-primary">New order</Link> : null} />
 
+      {/* req #3: filter bar — From/To date + Service, with Apply and Reset. */}
+      <div className="mb-4 grid gap-3 rounded-xl border border-line bg-surface p-3 sm:grid-cols-4">
+        <Field label="From date"><Input type="date" value={filters.fromDate} onChange={(e) => setFilters((f) => ({ ...f, fromDate: e.target.value }))} /></Field>
+        <Field label="To date"><Input type="date" value={filters.toDate} onChange={(e) => setFilters((f) => ({ ...f, toDate: e.target.value }))} /></Field>
+        <Field label="Service">
+          <Select value={filters.service} onChange={(e) => setFilters((f) => ({ ...f, service: e.target.value }))}>
+            <option value="">All services</option>
+            {SERVICE_TYPES.map((s) => <option key={s} value={s}>{s}</option>)}
+          </Select>
+        </Field>
+        <div className="flex items-end gap-2">
+          <button onClick={() => load()} className="btn-primary">Apply</button>
+          <button onClick={resetFilters} className="btn-ghost">Reset</button>
+        </div>
+      </div>
+
       <Table head={['Order', 'Customer', 'Type', 'Services', 'Invoice', 'Net amount', 'Date', 'Actions']}>
         {orders.length === 0 && <EmptyRow span={8} text="No orders found." />}
         {orders.map((o) => (
@@ -76,7 +103,7 @@ export default function OrderList() {
                     ? <button onClick={() => nav(`${base}/invoices/${o._id}/generate`)} className="font-mono text-brand hover:underline">{o.invoiceNo}</button>
                     : o.onHold
                       ? <Badge status="PARTIAL">On hold</Badge>
-                      : <button onClick={() => nav(`${base}/invoices/${o._id}/generate`)} className="btn-ghost btn-sm">Generate</button>}
+                      : <button onClick={() => nav(`${base}/invoices/${o._id}/generate`)} className="btn-ghost btn-sm">Push to 360</button>}
             </td>
             <td className="td">{o.invoiceGenerated ? money(o.netInvoiceAmount) : '—'}</td>
             <td className="td">{new Date(o.createdAt).toLocaleDateString('en-IN')}</td>
@@ -108,7 +135,7 @@ export default function OrderList() {
           </tr>
         ))}
       </Table>
-      <p className="mt-3 text-xs text-ink-muted">Employees see only orders they created; Admin/Manager roles see all. Pricing is entered at invoice generation.</p>
+      <p className="mt-3 text-xs text-ink-muted">Employees see only orders assigned to them or their subordinates; Managers/Admin see all. Pricing is entered at invoice generation.</p>
     </div>
   );
 }

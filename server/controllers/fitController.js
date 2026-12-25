@@ -6,6 +6,7 @@ import Settings from '../models/Settings.js';
 import { applyGstToServices, isInterState } from '../utils/gst.js';
 import { logActivity } from '../utils/activityLog.js';
 import { ensureCreditNoteForOrder } from '../services/creditNoteService.js';
+import { orderVisibility, orderListFilters, canSeeOrder } from '../utils/orderAccess.js';
 
 // Generic CRUD factory for simple masters (now with activity logging, req #1).
 const crud = (Model, populate, moduleName = 'Master') => ({
@@ -149,16 +150,102 @@ export const createOrder = async (req, res) => {
   res.status(201).json(order);
 };
 
+// Task 3: Club multiple eligible Society (FIT) orders into ONE combined invoice.
+// Only orders of the SAME Society division may be clubbed; each must be uninvoiced,
+// not cancelled/on-hold and not already clubbed. Backend-validated; concurrent/duplicate
+// submits fail via the re-asserted updateMany filter.
+const fitClubIssue = (o) => {
+  if (o.invoiceGenerated) return 'already has an invoice';
+  if (o.cancelled) return 'is cancelled';
+  if (o.onHold) return 'is on hold';
+  if (o.clubbed) return 'is already clubbed';
+  if (o.isClubbedInvoice) return 'is a consolidated (club) order';
+  if ((o.paidAmount || 0) > 0 || (o.status && o.status !== 'UNPAID')) return 'is not unpaid';
+  return null;
+};
+
+export const clubOrders = async (req, res) => {
+  const ids = Array.isArray(req.body?.orderIds) ? [...new Set(req.body.orderIds.map(String))] : [];
+  if (ids.length < 2) return res.status(400).json({ message: 'Select at least two Society orders to club.' });
+
+  const sources = await Order.find({ _id: { $in: ids }, module: 'FIT' });
+  if (sources.length !== ids.length) return res.status(400).json({ message: 'One or more selected orders could not be found.' });
+
+  // Visibility: the caller must be allowed to see every selected order.
+  for (const o of sources) {
+    if (!(await canSeeOrder(o, req))) return res.status(403).json({ message: `You are not allowed to club order ${o.orderNo}.` });
+    const issue = fitClubIssue(o);
+    if (issue) return res.status(400).json({ message: `Order ${o.orderNo} ${issue} and cannot be clubbed.` });
+  }
+  // Same Society division (billing entity) only.
+  const divKey = (o) => String(o.societyPassenger?.divisionId || '');
+  const div0 = divKey(sources[0]);
+  if (!div0) return res.status(400).json({ message: 'Selected orders have no Society division to club under.' });
+  if (!sources.every((o) => divKey(o) === div0)) {
+    return res.status(400).json({ message: 'All selected orders must belong to the same Society division.' });
+  }
+  if (!sources.every((o) => o.invoiceType === sources[0].invoiceType)) {
+    return res.status(400).json({ message: 'All selected orders must be of the same invoice type (Domestic/International).' });
+  }
+
+  const b = sources[0];
+  const consolidated = {
+    module: 'FIT', isPackage: true, isClubbedInvoice: true,
+    clubbedFromIds: sources.map((o) => o._id),
+    clubbedFromNos: sources.map((o) => o.orderNo).filter(Boolean),
+    invoiceType: b.invoiceType, placeOfSupply: b.placeOfSupply || '',
+    societyPassenger: b.societyPassenger,            // division/billing entity preserved
+    createdBy: req.user._id,
+    assignedEmployee: b.assignedEmployee || undefined,
+    organizationId: b.organizationId || undefined,
+    services: [],
+    invoiceNotes: `Club invoice of Society orders: ${sources.map((o) => o.orderNo).filter(Boolean).join(', ')}`,
+  };
+  for (const o of sources) for (const s of (o.services || [])) {
+    const line = (s.toObject ? s.toObject() : { ...s });
+    delete line._id; line._sourceOrderNo = o.orderNo;
+    consolidated.services.push(line);
+  }
+
+  let created;
+  try {
+    created = await Order.create(consolidated);
+    const upd = await Order.updateMany(
+      { _id: { $in: sources.map((o) => o._id) }, module: 'FIT', invoiceGenerated: { $ne: true }, clubbed: { $ne: true } },
+      { $set: { clubbed: true, clubbedAt: new Date(), clubbedIntoId: created._id } },
+    );
+    if (upd.modifiedCount !== sources.length) throw new Error('source-lock-mismatch');
+  } catch {
+    if (created?._id) await Order.deleteOne({ _id: created._id }).catch(() => {});
+    return res.status(409).json({ message: 'Could not club the selected orders — one may have just been invoiced or clubbed. Please refresh and retry.' });
+  }
+
+  await logActivity(req, {
+    action: 'CLUB_ORDERS', module: 'Order', recordId: created._id, recordLabel: created.orderNo,
+    message: `Clubbed ${sources.length} Society orders into ${created.orderNo}`,
+    meta: { sources: consolidated.clubbedFromNos },
+  });
+  res.status(201).json({ message: `Clubbed ${sources.length} orders. Enter amounts to generate the combined invoice.`, order: { _id: created._id, orderNo: created.orderNo } });
+};
+
 export const listOrders = async (req, res) => {
-  const orders = await Order.find({ module: 'FIT' })
+  const filter = { module: 'FIT' };
+  // req #5: hierarchy + assignment visibility (managers/admins see all).
+  const { filter: vis } = await orderVisibility(req);
+  Object.assign(filter, vis);
+  // req #2: optional from/to date + service filters (inclusive, combinable).
+  Object.assign(filter, orderListFilters(req.query));
+  const orders = await Order.find(filter)
     .populate('createdBy', 'name')
+    .populate('assignedEmployee', 'name')
     .sort('-createdAt');
   res.json(orders);
 };
 
 export const getOrder = async (req, res) => {
-  const order = await Order.findById(req.params.id).populate('createdBy', 'name');
+  const order = await Order.findById(req.params.id).populate('createdBy', 'name').populate('assignedEmployee', 'name');
   if (!order) return res.status(404).json({ message: 'Order not found' });
+  if (!(await canSeeOrder(order, req))) return res.status(404).json({ message: 'Order not found' });   // req #5 visibility
   res.json(order);
 };
 

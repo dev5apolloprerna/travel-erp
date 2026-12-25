@@ -17,6 +17,7 @@ r.get('/:orderId', protect, c.getForInvoice);
 r.get('/:orderId/pdf', protect, c.downloadInvoice);
 r.get('/:orderId/preview', protect, c.previewInvoice);
 r.post('/:orderId/generate', protect, c.generateInvoiceNo);
+r.post('/:orderId/push360', protect, c.savePush360);   // Stage 2: save 360 bifurcation
 r.post('/:orderId/email', protect, c.emailInvoice);
 // Cancelling an invoice (and raising its credit note) is SUPER ADMIN only. Company Owner and
 // Company Employee may edit and hold invoices/orders but must NOT cancel or delete them.

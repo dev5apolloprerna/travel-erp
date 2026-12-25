@@ -36,7 +36,7 @@ export default function CompanyProfile() {
   if (!form) return <div className="text-ink-muted">Loading…</div>;
 
   return (
-    <div className="max-w-3xl">
+    <div className="w-full">
       <PageHeader eyebrow="Administration" title="Company Profile Settings"
         actions={<button onClick={save} className="btn-primary">Save settings</button>} />
 
@@ -88,7 +88,7 @@ export default function CompanyProfile() {
       {tab === 'gateways' && (
         <Card title="Payment gateways (website bookings)">
           <p className="mb-4 text-sm text-ink-soft">
-            Domestic packages are charged through <b>Razorpay</b>, international packages through <b>Stripe</b>.
+            Domestic packages are charged through <b>Razorpay</b>, international packages through <b>PayGlocal</b>.
             These keys are used by the public website only.
           </p>
 
@@ -106,23 +106,44 @@ export default function CompanyProfile() {
 
           <div className="mb-6 rounded-lg border border-line p-4">
             <label className="mb-3 flex items-center gap-2 text-sm font-semibold text-ink">
-              <input type="checkbox" checked={!!form.stripeEnabled} onChange={set('stripeEnabled')} />
-              Enable Stripe (international)
+              <input type="checkbox" checked={!!form.payglocalEnabled} onChange={set('payglocalEnabled')} />
+              Enable PayGlocal (international)
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Stripe Publishable Key"><Input value={form.stripePublishableKey || ''} onChange={set('stripePublishableKey')} placeholder="pk_live_..." /></Field>
-              <Field label="Stripe Secret Key"><PasswordInput  value={form.stripeSecretKey || ''} onChange={set('stripeSecretKey')} placeholder="********" /></Field>
-              <Field label="Stripe Webhook Secret"><PasswordInput  value={form.stripeWebhookSecret || ''} onChange={set('stripeWebhookSecret')} placeholder="whsec_..." /></Field>
+              <Field label="Merchant ID"><Input value={form.payglocalMerchantId || ''} onChange={set('payglocalMerchantId')} placeholder="PayGlocal merchant id" /></Field>
+              <Field label="Environment">
+                <Select value={form.payglocalEnvironment || 'UAT'} onChange={(e) => { set('payglocalEnvironment')(e); set('payglocalApiBase')({ target: { value: e.target.value === 'PROD' ? 'https://api.prod.payglocal.in' : 'https://api.uat.payglocal.in' } }); }}>
+                  <option value="UAT">UAT (testing)</option>
+                  <option value="PROD">Production</option>
+                </Select>
+              </Field>
+              <Field label="API base URL"><Input value={form.payglocalApiBase || ''} onChange={set('payglocalApiBase')} placeholder="https://api.uat.payglocal.in" /></Field>
               <Field label="International currency"><Input value={form.currencyInternational || 'USD'} onChange={set('currencyInternational')} /></Field>
+              <Field label="PayGlocal Public Key ID (kid)"><Input value={form.payglocalPublicKeyId || ''} onChange={set('payglocalPublicKeyId')} placeholder="public key id" /></Field>
+              <Field label="Merchant Private Key ID (kid)"><Input value={form.payglocalPrivateKeyId || ''} onChange={set('payglocalPrivateKeyId')} placeholder="private key id" /></Field>
+              <Field label="PayGlocal Public Key (PEM — encrypts the payload)" className="sm:col-span-2">
+                <Textarea rows={4} value={form.payglocalPublicKey || ''} onChange={set('payglocalPublicKey')} placeholder={'-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----'} />
+              </Field>
+              <Field label="Merchant Private Key (PEM — signs the token, kept secret)" className="sm:col-span-2">
+                <Textarea rows={4} value={form.payglocalPrivateKey || ''} onChange={set('payglocalPrivateKey')} placeholder="********" />
+              </Field>
+              <Field label="Backend base URL (PayGlocal posts the result here)" className="sm:col-span-2">
+                <Input value={form.payglocalCallbackUrl || ''} onChange={set('payglocalCallbackUrl')} placeholder="https://api.360travelcon.com" />
+              </Field>
+              <Field label="Customer return page (after payment)" className="sm:col-span-2">
+                <Input value={form.payglocalReturnUrl || ''} onChange={set('payglocalReturnUrl')} placeholder="https://www.360travelcon.com/payment/status" />
+              </Field>
             </div>
+            <p className="mt-2 text-xs text-ink-muted">Generate the keys in PayGlocal GCC Dashboard → Key Management. Use the UAT environment and credentials before going live.</p>
           </div>
 
           <Field label="Public website URL"><Input value={form.websiteUrl || ''} onChange={set('websiteUrl')} placeholder="https://www.360travelcon.com" /></Field>
 
           <div className="mt-4 rounded-lg bg-canvas p-3 text-xs text-ink-muted">
-            <b>Webhook URLs</b> to configure in your gateway dashboards:<br />
+            <b>Callback / Webhook URLs</b> to configure in your gateway dashboards:<br />
+            PayGlocal callback: <span className="font-mono">{'{your-api}'}/api/public/payment/payglocal/callback</span><br />
             Razorpay: <span className="font-mono">{'{your-api}'}/api/public/webhooks/razorpay</span><br />
-            Stripe: <span className="font-mono">{'{your-api}'}/api/public/webhooks/stripe</span>
+            PayGlocal: <span className="font-mono">{'{your-api}'}/api/public/webhooks/payglocal</span>
           </div>
         </Card>
       )}

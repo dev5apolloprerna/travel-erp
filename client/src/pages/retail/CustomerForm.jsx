@@ -4,6 +4,7 @@ import api from '../../api/client';
 import { PageHeader, Card, Tabs } from '../../components/ui';
 import DocumentManager from '../../components/ui/DocumentManager';
 import CustomerFields, { emptyCustomer } from './CustomerFields';
+import TallyFields from '../../components/TallyFields';
 import { useShellBase } from '../../hooks/useShellBase';
 
 const blank = emptyCustomer;
@@ -27,6 +28,7 @@ export default function CustomerForm() {
       setForm({
         name: c.name || '', mobile: c.mobile || '', email: c.email || '', city: c.city || '',
         state: c.state || '', stateCode: c.stateCode || '', gstNumber: c.gstNumber || '', address: c.address || '',
+        tally: c.tally || {},
       });
       setDocs(c.documents || []);
     });
@@ -80,6 +82,7 @@ export default function CustomerForm() {
         </div>
       )}
       <CustomerFields form={form} onChange={setForm} />
+      <TallyFields value={form.tally || {}} onChange={(tally) => setForm((f) => ({ ...f, tally }))} />
       <p className="mt-3 text-xs text-ink-muted">
         State decides the tax split on invoices — same state as the company → CGST + SGST, otherwise IGST.
         {!editing && ' On save the system generates a portal login and emails it to the customer.'}
@@ -91,10 +94,10 @@ export default function CustomerForm() {
     </Card>
   );
 
-  if (!editing) return <div className="max-w-2xl"><PageHeader eyebrow="Retail" title="New customer" />{detailsCard}</div>;
+  if (!editing) return <div className="w-full"><PageHeader eyebrow="Retail" title="New customer" />{detailsCard}</div>;
 
   return (
-    <div className="max-w-3xl">
+    <div className="w-full">
       <PageHeader eyebrow="Retail" title={`Edit customer — ${form.name}`} />
       <Tabs active={tab} onChange={setTab} tabs={[
         { key: 'details', label: 'Details' },

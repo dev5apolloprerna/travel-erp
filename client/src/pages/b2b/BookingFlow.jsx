@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { PageHeader, Card, Field, Input, Select } from '../../components/ui';
+import OrderAssignmentFields from '../../components/OrderAssignmentFields';
 import { iconFor } from '../shared/serviceForms';
 import MultiEntryBookingForm from '../shared/MultiEntryBookingForm';
 import { useShellBase } from '../../hooks/useShellBase';
@@ -19,6 +20,8 @@ export default function BookingFlow() {
   const [companyId, setCompanyId] = useState(params.get('company') || '');
   const [requestedByMemberId, setRequestedBy] = useState('');
   const [invoiceType, setInvoiceType] = useState('DOMESTIC');
+  const [assignedEmployee, setAssignedEmployee] = useState('');   // req #6
+  const [companyMasterId, setCompanyMasterId] = useState('');     // req #7
   const [chosen, setChosen] = useState(null);
   const [entries, setEntries] = useState([{ passengers: [{ name: '' }] }]);
   const [saving, setSaving] = useState(false);
@@ -103,6 +106,7 @@ export default function BookingFlow() {
       await api.post('/b2b/orders', {
         companyId, requestedByMemberId: requestedByMemberId || undefined,
         invoiceType, services,
+        assignedEmployee: assignedEmployee || '', companyMasterId: companyMasterId || '',   // req #6/#7
       });
       nav(`${base}/b2b/companies/${companyId}?tab=orders`);
     } catch (err) {
@@ -111,9 +115,20 @@ export default function BookingFlow() {
   };
 
   return (
-    <div className="max-w-4xl">
+    <div className="w-full">
       <PageHeader eyebrow="B2B" title="New company booking" />
       {error && <div className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</div>}
+
+      <Card title="Assignment & company" className="mb-4">
+        <OrderAssignmentFields
+          assignedEmployee={assignedEmployee}
+          companyMasterId={companyMasterId}
+          onChange={(p) => {
+            if (p.assignedEmployee !== undefined) setAssignedEmployee(p.assignedEmployee);
+            if (p.companyMasterId !== undefined) setCompanyMasterId(p.companyMasterId);
+          }}
+        />
+      </Card>
 
       <Card title="Company & request" className="mb-4">
         <div className="grid gap-4 sm:grid-cols-2">

@@ -46,11 +46,12 @@ const websiteBookingSchema = new mongoose.Schema(
     currency: { type: String, default: 'INR' },
 
     // Payment
-    gateway: { type: String, enum: ['RAZORPAY', 'STRIPE', 'NONE'], default: 'NONE' },
+    gateway: { type: String, enum: ['RAZORPAY', 'PAYGLOCAL', 'NONE'], default: 'NONE' },
     paymentStatus: { type: String, enum: ['PENDING', 'PAID', 'FAILED', 'REFUNDED'], default: 'PENDING' },
-    gatewayOrderId: { type: String, default: '' },      // Razorpay order id / Stripe PaymentIntent id
+    gatewayOrderId: { type: String, default: '' },      // Razorpay order id / PayGlocal gid
     gatewayPaymentId: { type: String, default: '' },
     gatewaySignature: { type: String, default: '' },
+    gatewayStatusUrl: { type: String, default: '' },    // PayGlocal pre-authenticated status URL
     paidAt: Date,
     paymentError: { type: String, default: '' },
 

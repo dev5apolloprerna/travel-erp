@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import {
-  login, logout, me, createEmployee, updateEmployee, deleteEmployee, listEmployees, getEmployee,
+  login, logout, me, createEmployee, updateEmployee, deleteEmployee, listEmployees, getEmployee, listAssignableEmployees,
   changePassword, resetUserPassword, toggleActive, uploadProfilePic, removeProfilePic,
   listCompanyOwners, getCompanyOwner, createCompanyOwner, updateCompanyOwner, deleteCompanyOwner,
   loginAsCompanyOwner,
@@ -27,6 +27,7 @@ r.post('/profile-pic/:id', protect, toFolder('avatars'), upload.single('file'), 
 r.delete('/profile-pic/:id', protect, removeProfilePic);
 
 // Employee management (menu-access controlled on the client; open to staff here)
+r.get('/employees/assignable', protect, staff, listAssignableEmployees);   // req #5/#6 dropdown source
 r.get('/employees', protect, staff, listEmployees);
 r.post('/employees', protect, staff, createEmployee);
 r.get('/employees/:id', protect, staff, getEmployee);

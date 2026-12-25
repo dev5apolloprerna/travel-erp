@@ -10,6 +10,7 @@ import { validateBookingPassengers, extractOrderPassengers } from '../utils/book
 import { publicUrl, removeFile } from '../utils/upload.js';
 import { sendCredentialsMail } from '../utils/mailer.js';
 import { scopeToOrg, ownsOrg } from '../middleware/auth.js';
+import { orderVisibility, resolveAssignedEmployee, resolveCompanyMaster, orderListFilters } from '../utils/orderAccess.js';
 import { resolveOrgId } from '../utils/orgContext.js';
 import { logActivity } from '../utils/activityLog.js';
 
@@ -197,11 +198,19 @@ export const createOrder = async (req, res) => {
     resolved.push(clean);
   }
 
+  // req: validate & resolve assigned employee + company master (both optional).
+  const asn = await resolveAssignedEmployee(req, req.body.assignedEmployee);
+  if (!asn.ok) return res.status(400).json({ message: asn.message });
+  const cm = await resolveCompanyMaster(req, req.body.companyMasterId);
+  if (!cm.ok) return res.status(400).json({ message: cm.message });
+
   const order = await Order.create({
     module: 'B2B', companyId, requestedByMemberId,
     services: resolved,
     invoiceType,
     createdBy: req.user._id,
+    assignedEmployee: asn.value,
+    companyMasterId: cm.value,
     organizationId: company.organizationId || await resolveOrgId(req),
   });
   await logActivity(req, { action: 'CREATE', module: 'Order', recordId: order._id, recordLabel: order.orderNo, message: 'B2B order created' });
@@ -282,9 +291,16 @@ export const addLumpSumPayment = async (req, res) => {
 export const listCompanyOrders = async (req, res) => {
   const company = await loadOwnedCompany(req.params.id, req);
   if (!company) return res.status(404).json({ message: 'Company not found' });
-  const orders = await Order.find({ module: 'B2B', companyId: req.params.id })
+  const filter = { module: 'B2B', companyId: req.params.id };
+  // req: employee hierarchy + assignment visibility (managers/admins see all).
+  const { filter: vis } = await orderVisibility(req);
+  Object.assign(filter, vis);
+  // req #3: optional from/to date + service filters (inclusive, combinable).
+  Object.assign(filter, orderListFilters(req.query));
+  const orders = await Order.find(filter)
     .populate('requestedByMemberId', 'name')
     .populate('createdBy', 'name')
+    .populate('assignedEmployee', 'name')
     .sort('-createdAt');
   res.json(orders);
 };

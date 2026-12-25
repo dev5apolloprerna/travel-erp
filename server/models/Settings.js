@@ -35,15 +35,22 @@ const settingsSchema = new mongoose.Schema(
     smtpFromEmail: { type: String, default: '' },
 
     // ---- Payment gateways (website bookings) ----
-    // Razorpay handles domestic packages, Stripe handles international.
+    // Razorpay handles domestic packages, PayGlocal handles international (v69, replaces Stripe).
     razorpayEnabled: { type: Boolean, default: false },
     razorpayKeyId: { type: String, default: '' },
     razorpayKeySecret: { type: String, default: '' },
 
-    stripeEnabled: { type: Boolean, default: false },
-    stripePublishableKey: { type: String, default: '' },
-    stripeSecretKey: { type: String, default: '' },
-    stripeWebhookSecret: { type: String, default: '' },
+    // PayGlocal (international). Keys come from the PayGlocal GCC dashboard → Key Management.
+    payglocalEnabled: { type: Boolean, default: false },
+    payglocalMerchantId: { type: String, default: '' },
+    payglocalEnvironment: { type: String, enum: ['UAT', 'PROD'], default: 'UAT' },
+    payglocalApiBase: { type: String, default: 'https://api.uat.payglocal.in' },
+    payglocalPublicKey: { type: String, default: '' },      // PayGlocal public key (PEM) — encrypts the JWE
+    payglocalPublicKeyId: { type: String, default: '' },    // its key id (kid)
+    payglocalPrivateKey: { type: String, default: '' },     // merchant signing private key (PEM) — SECRET
+    payglocalPrivateKeyId: { type: String, default: '' },   // its key id (kid)
+    payglocalCallbackUrl: { type: String, default: '' },    // OUR backend base URL — PayGlocal POSTs the result here
+    payglocalReturnUrl: { type: String, default: '' },      // front-website page the customer lands on after payment
 
     currencyDomestic: { type: String, default: 'INR' },
     currencyInternational: { type: String, default: 'USD' },

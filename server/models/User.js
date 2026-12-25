@@ -53,6 +53,14 @@ const userSchema = new mongoose.Schema(
     // which services they can book (Service master ids)
     services: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Service' }],
 
+    // req: employee hierarchy — the Manager/superior this employee reports to (Main Admin →
+    // Manager → Employee). Null = top-level (reports to Admin/Owner). Validated to prevent
+    // self- and circular-reporting in the controller.
+    reportsTo: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // req #3: fixed designation for the hierarchy workflow + department (existing Department master).
+    designation: { type: String, enum: ['MANAGER', 'EMPLOYEE'], default: 'EMPLOYEE' },
+    departmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', default: null },
+
     // links for portal users
     customerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null },
     companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', default: null },

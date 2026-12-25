@@ -34,7 +34,7 @@ export default function OrderDetail() {
   const release = async () => { await api.put(`/retail/orders/${order._id}/release`); load(); };
 
   return (
-    <div className="max-w-3xl">
+    <div className="w-full">
       <PageHeader eyebrow="Retail" title={`Order ${order.orderNo}`}
         actions={<div className="flex items-center gap-2">
           {order.isPackage && <Badge status="PARTIAL">Package · {order.services?.length || 0} services</Badge>}
@@ -44,6 +44,16 @@ export default function OrderDetail() {
           {order.invoiceGenerated && !order.cancelled && !order.invoiceCancelled && <Badge status="PAID">Invoiced</Badge>}
           <Badge>{order.invoiceType || 'DOMESTIC'}</Badge>
         </div>} />
+
+      {/* req #6/#7: show the saved assignment + company master. */}
+      {(order.assignedEmployee || order.companyMasterId) && (
+        <Card className="mb-4">
+          <div className="grid gap-4 text-sm sm:grid-cols-2">
+            <div><span className="text-ink-muted">Assigned employee: </span><span className="font-medium text-ink">{order.assignedEmployee?.name || '—'}</span></div>
+            <div><span className="text-ink-muted">Company (master): </span><span className="font-medium text-ink">{order.companyMasterId?.name || '—'}</span></div>
+          </div>
+        </Card>
+      )}
 
       {order.services.map((s, i) => (
         <Card key={i} title={order.services.length > 1 ? `${s.serviceType} — Entry ${String(i + 1).padStart(3, '0')}` : `${s.serviceType} — booking details`} className="mb-4">

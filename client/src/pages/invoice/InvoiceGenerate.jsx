@@ -3,17 +3,18 @@ import { useParams, useNavigate } from 'react-router-dom';
 import api from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useConfirm } from '../../components/ui/ConfirmDialog';
-import { PageHeader, Card, Field, Input, money } from '../../components/ui';
+import { PageHeader, Card, Field, Input, Select, money } from '../../components/ui';
 import { formFor } from '../shared/serviceForms';
 import { chargeCalc, hotelCalc, applyFooter } from './invoiceCalc';
 import { useShellBase } from '../../hooks/useShellBase';
 
+// Stage 1 = the original BNL invoice. The 360 Service Charge lives ONLY on the Stage 2
+// (Push to 360) page, so BNL taxes/totals are never mixed with 360 charges.
 const FOOTER = [
   ['discountAmount', 'Discount Amount', '-'],
   ['tdsAmount', 'TDS Amount', '-'],
   ['tcsAmount', 'TCS Amount', '-'],
   ['govtTaxAmount', 'Govt Tax Amount', '+'],
-  ['serviceChargeAmount', '360 Service Charge', '+'],   // req #7 — manual at billing time
 ];
 const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -35,12 +36,17 @@ export default function InvoiceGenerate() {
   const [isPackage, setIsPackage] = useState(false);          // req #3
   const [pkgServices, setPkgServices] = useState([]);         // [{ index, serviceType, label }]
   const [pkgAmounts, setPkgAmounts] = useState([]);           // amount per package service
-  const [footer, setFooter] = useState(Object.fromEntries(FOOTER.map(([k]) => [k, ''])));
+  const [footer, setFooter] = useState({ ...Object.fromEntries(FOOTER.map(([k]) => [k, ''])), gstPercent: 18 });
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(null);
+  // Bill To recipient — Customer (default) or a selected B2B Company.
+  const [billToType, setBillToType] = useState('CUSTOMER');
+  const [companies, setCompanies] = useState([]);
+  const [companyId, setCompanyId] = useState('');
+  const [companySearch, setCompanySearch] = useState('');
 
   useEffect(() => {
     api.get(`/invoices/${orderId}`).then((r) => {
@@ -63,9 +69,15 @@ export default function InvoiceGenerate() {
           discountAmount: o.discountAmount || '', tdsAmount: o.tdsAmount || '',
           tcsAmount: o.tcsAmount || '', govtTaxAmount: o.govtTaxAmount || '',
           serviceChargeAmount: o.serviceChargeAmount || '',
+          gstPercent: o.invoiceGstPercent ?? 18,
         });
         if (o.invoiceDate) setInvoiceDate(String(o.invoiceDate).slice(0, 10));
         setNotes(o.invoiceNotes || '');
+      }
+      // Restore a previously-selected company Bill To (defaults to Customer otherwise).
+      if (o.invoiceBillTo && o.invoiceBillTo.type === 'COMPANY') {
+        setBillToType('COMPANY');
+        setCompanyId(o.invoiceBillTo.companyId || '');
       }
       // Hotel: seed rooms from booking (or previously-saved invoice rooms).
       if (r.data.calc?.isHotel) {
@@ -78,34 +90,65 @@ export default function InvoiceGenerate() {
     }).catch(() => setError('Could not load this order.'));
   }, [orderId]);
 
+  // Load active B2B companies the first time the user picks "Company".
+  useEffect(() => {
+    if (billToType === 'COMPANY' && companies.length === 0) {
+      api.get('/b2b/companies')
+        .then((r) => setCompanies((r.data || []).filter((c) => c.isActive !== false)))
+        .catch(() => {});
+    }
+  }, [billToType]);
+
+  const selectedCompany = useMemo(() => {
+    const fromList = companies.find((c) => String(c._id) === String(companyId));
+    if (fromList) return fromList;
+    const snap = order?.invoiceBillTo;   // fall back to saved snapshot before list loads
+    return snap?.type === 'COMPANY' && String(snap.companyId) === String(companyId) ? snap : null;
+  }, [companies, companyId, order]);
+
+  const filteredCompanies = useMemo(() => {
+    const q = companySearch.trim().toLowerCase();
+    return q ? companies.filter((c) => (c.name || '').toLowerCase().includes(q)) : companies;
+  }, [companies, companySearch]);
+
   // Live totals — service-wise, or package (sum of per-service amounts).
   const result = useMemo(() => {
     if (isPackage) {
       const grossTotal = Math.round(pkgAmounts.reduce((s, a) => s + n(a), 0) * 100) / 100;
-      return { grossTotal, chargesTotal: grossTotal, markupTotal: 0, ...applyFooter(grossTotal, footer) };
+      return { grossTotal, chargesTotal: grossTotal, markupTotal: 0, ...applyFooter(grossTotal, footer, 0) };
     }
     if (!calc) return null;
     return calc.isHotel ? hotelCalc(rooms, footer) : chargeCalc(calc.serviceType, charges, footer);
   }, [isPackage, pkgAmounts, calc, charges, rooms, footer]);
 
-  const generate = async () => {
-    setError(''); setSaving(true);
+  // Stage 1: save the original BNL invoice. The 360 Service Charge is NOT sent here — it is
+  // added on the Stage 2 page. Returns true on success. `navigateTo360` = go to Stage 2 after.
+  const saveBnl = async ({ navigateTo360 = false } = {}) => {
+    setError('');
+    if (billToType === 'COMPANY' && !companyId) { setError('Please select a company to bill to.'); return false; }
+    setSaving(true);
     try {
       const body = {
         discountAmount: n(footer.discountAmount), tdsAmount: n(footer.tdsAmount),
         tcsAmount: n(footer.tcsAmount), govtTaxAmount: n(footer.govtTaxAmount),
-        serviceChargeAmount: n(footer.serviceChargeAmount),   // req #7
+        gstPercent: n(footer.gstPercent),                 // BNL GST % (exclusive)
+        serviceChargeAmount: 0,                            // BNL net never includes the 360 charge
         invoiceDate, invoiceNotes: notes,
+        billTo: billToType === 'COMPANY' ? { type: 'COMPANY', companyId } : { type: 'CUSTOMER' },
       };
       if (isPackage) body.packageLines = pkgServices.map((_, i) => ({ amount: n(pkgAmounts[i]) }));
       else if (calc.isHotel) body.rooms = rooms;
       else body.charges = Object.fromEntries((calc.charges.concat(calc.markups)).map((k) => [k, n(charges[k])]));
       const res = await api.post(`/invoices/${orderId}/generate`, body);
+      if (navigateTo360) { nav(`${base}/invoices/${orderId}/push360`); return true; }
       setDone(res.data);
+      return true;
     } catch (err) {
-      setError(err.response?.data?.message || 'Could not generate the invoice.');
+      setError(err.response?.data?.message || 'Could not save the invoice.');
+      return false;
     } finally { setSaving(false); }
   };
+  const generate = saveBnl;   // back-compat alias for existing handlers below
 
   const downloadPdf = async () => {
     const res = await api.get(`/invoices/${orderId}/pdf`, { responseType: 'blob' });
@@ -131,7 +174,7 @@ export default function InvoiceGenerate() {
       setOrder(r.data.order);
       setError('');
       setDone(null);
-      alert(res.data.message || 'Invoice cancelled and credit note raised.');
+      // success toast shown globally by the api interceptor
     } catch (err) {
       setError(err.response?.data?.message || 'Could not cancel the invoice.');
     }
@@ -160,9 +203,9 @@ export default function InvoiceGenerate() {
     : order.module === 'FIT' ? `${base}/fit/orders` : `${base}/retail/orders`;
 
   return (
-    <div className="max-w-4xl">
+    <div className="w-full">
       <PageHeader eyebrow={`${order.module === 'FIT' ? 'Society' : order.module} · ${order.orderNo}`}
-        title={`Generate invoice — ${calc.serviceType}`} />
+        title={`Push to 360 — ${calc.serviceType}`} />
       {/* Sales vs Purchase direction (req #4) — a customer invoice is a SALES invoice. */}
       <div className="-mt-3 mb-4">
         <span className="inline-flex rounded-full bg-accent-light px-2.5 py-0.5 text-xs font-semibold text-accent-dark">
@@ -185,10 +228,47 @@ export default function InvoiceGenerate() {
         <>
           <Card title="Invoice details" className="mb-4">
             <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Bill to"><Input value={party?.name || '—'} disabled /></Field>
+              <Field label="Bill to type">
+                <Select value={billToType} onChange={(e) => setBillToType(e.target.value)}>
+                  <option value="CUSTOMER">Customer</option>
+                  <option value="COMPANY">Company</option>
+                </Select>
+              </Field>
               <Field label="Service"><Input value={isPackage ? `Package (${pkgServices.length} services)` : (order.services?.length > 1 ? `${calc.serviceType} (${order.services.length} entries)` : calc.serviceType)} disabled /></Field>
               <Field label="Invoice date"><Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></Field>
             </div>
+
+            {billToType === 'CUSTOMER' ? (
+              <div className="mt-4">
+                <Field label="Bill to"><Input value={party?.name || '—'} disabled /></Field>
+              </div>
+            ) : (
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <Field label="Search company">
+                  <Input value={companySearch} onChange={(e) => setCompanySearch(e.target.value)} placeholder="Type to filter…" />
+                </Field>
+                <Field label="Company (Bill to)">
+                  <Select value={companyId} onChange={(e) => setCompanyId(e.target.value)}>
+                    <option value="">Select a company…</option>
+                    {filteredCompanies.map((c) => (
+                      <option key={c._id} value={c._id}>{c.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+                {selectedCompany && (
+                  <div className="sm:col-span-2 rounded-lg border border-line bg-surface-soft px-4 py-3 text-sm">
+                    <div className="font-semibold text-ink">{selectedCompany.name}</div>
+                    <div className="mt-1 grid gap-x-6 gap-y-1 text-ink-muted sm:grid-cols-2">
+                      <span>GST: {selectedCompany.gst || '—'}</span>
+                      <span>Contact: {selectedCompany.contactPerson || '—'}{selectedCompany.contactNumber ? ` (${selectedCompany.contactNumber})` : ''}</span>
+                      <span>Email: {selectedCompany.email || '—'}</span>
+                      <span>State: {selectedCompany.state || '—'}{selectedCompany.stateCode ? ` / ${selectedCompany.stateCode}` : ''}</span>
+                      <span className="sm:col-span-2">Billing address: {selectedCompany.billingAddress || '—'}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </Card>
 
           {isPackage ? (
@@ -284,11 +364,20 @@ export default function InvoiceGenerate() {
                     <Input type="number" value={footer[k]} onChange={(e) => setFooter({ ...footer, [k]: e.target.value })} placeholder="0" />
                   </div>
                 ))}
+                {/* BNL GST — exclusive, added to the net and shown separately. */}
+                <div className="grid grid-cols-[1fr_130px] items-center gap-2">
+                  <span className="text-sm text-ink-soft">GST % <span className="text-ink-muted">(on BNL markup only)</span></span>
+                  <Input type="number" value={footer.gstPercent} onChange={(e) => setFooter({ ...footer, gstPercent: e.target.value })} placeholder="0" />
+                </div>
+                <div className="grid grid-cols-[1fr_130px] items-center gap-2">
+                  <span className="text-sm text-ink-soft">GST Amount <span className="text-ink-muted">(+)</span></span>
+                  <div className="text-right font-medium text-ink">{money(result.gstAmount)}</div>
+                </div>
                 <div className="mt-2 grid grid-cols-[1fr_130px] items-center gap-2 border-t border-line pt-3">
                   <span className="text-sm font-bold text-ink">Net Invoice Amount</span>
                   <div className="text-right text-lg font-bold text-brand">{money(result.netInvoiceAmount)}</div>
                 </div>
-                <p className="pt-1 text-xs text-ink-muted">Net = Gross − Discount − TDS − TCS + Govt Tax + Service Charge</p>
+                <p className="pt-1 text-xs text-ink-muted">Net = Gross − Discount + GST − TDS − TCS + Govt Tax</p>
               </div>
             </Card>
           </div>
@@ -311,8 +400,8 @@ export default function InvoiceGenerate() {
 
           <div className="mt-4 flex flex-wrap gap-2">
             {!order.invoiceCancelled && (
-              <button onClick={generate} disabled={saving} className="btn-primary">
-                {saving ? 'Generating…' : order.invoiceGenerated ? 'Regenerate invoice' : 'Generate invoice'}
+              <button onClick={() => saveBnl({ navigateTo360: true })} disabled={saving} className="btn-primary">
+                {saving ? 'Saving…' : 'Push to 360 →'}
               </button>
             )}
             {/* req #8: only a 360 Super Admin may cancel a generated invoice (backend-enforced). */}

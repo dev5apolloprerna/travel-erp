@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { PageHeader, Card, Field, Select } from '../../components/ui';
+import OrderAssignmentFields from '../../components/OrderAssignmentFields';
 import { iconFor } from '../shared/serviceForms';
 import MultiEntryBookingForm from '../shared/MultiEntryBookingForm';
 import ServiceBookingForm from '../shared/ServiceBookingForm';
@@ -23,6 +24,9 @@ export default function BookingFlow() {
   const [services, setServices] = useState([]);          // from Service master
   const [customerId, setCustomerId] = useState(params.get('customer') || '');
   const [invoiceType, setInvoiceType] = useState('DOMESTIC');
+  // req #6/#7: order assignment + company master.
+  const [assignedEmployee, setAssignedEmployee] = useState('');
+  const [companyMasterId, setCompanyMasterId] = useState('');
   const [mode, setMode] = useState('single');            // 'single' | 'package' (req #3)
   const [chosen, setChosen] = useState(null);            // selected Service master record (single mode)
   const [entries, setEntries] = useState([{ passengers: [{ name: '' }] }]);   // single-mode entries
@@ -60,6 +64,8 @@ export default function BookingFlow() {
       setEditOrder(o);
       setCustomerId(o.customerId?._id || o.customerId || '');
       setInvoiceType(o.invoiceType || 'DOMESTIC');
+      setAssignedEmployee(o.assignedEmployee?._id || o.assignedEmployee || '');
+      setCompanyMasterId(o.companyMasterId?._id || o.companyMasterId || '');
       if (o.isPackage) {
         // Package edit: one package line per stored service (chosen service resolved once the
         // service list is available, see below). Passengers are shared, so seed the shared list
@@ -202,6 +208,9 @@ export default function BookingFlow() {
       }
       payload = { customerId, invoiceType, isPackage: false, services: buildSingleServices() };
     }
+    // req #6/#7: attach assignment + company master to every order payload.
+    payload.assignedEmployee = assignedEmployee || '';
+    payload.companyMasterId = companyMasterId || '';
 
     setSaving(true);
     try {
@@ -220,9 +229,20 @@ export default function BookingFlow() {
   const typeLabel = invoiceType === 'DOMESTIC' ? 'Domestic' : 'International';
 
   return (
-    <div className="max-w-4xl">
+    <div className="w-full">
       <PageHeader eyebrow="Retail" title={editId ? 'Edit booking' : 'New booking'} />
       {error && <div className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</div>}
+
+      <Card title="Assignment & company" className="mb-4">
+        <OrderAssignmentFields
+          assignedEmployee={assignedEmployee}
+          companyMasterId={companyMasterId}
+          onChange={(p) => {
+            if (p.assignedEmployee !== undefined) setAssignedEmployee(p.assignedEmployee);
+            if (p.companyMasterId !== undefined) setCompanyMasterId(p.companyMasterId);
+          }}
+        />
+      </Card>
 
       <Card title="Customer & service" className="mb-4">
         <div className="grid gap-4 sm:grid-cols-2">

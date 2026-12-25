@@ -2956,3 +2956,326 @@ Verified: `node --check`, controller/route load, eligibility-table unit test, `v
 multi-doc transaction). If you club orders but then abandon the invoice screen, the
 consolidated package order remains ready to invoice later (the sources stay merged into
 it) — open it from the order list and generate when ready.
+
+## v69 — PayGlocal international payment gateway (replaces Stripe)
+
+Stripe has been removed and **PayGlocal** added for international packages. Domestic
+packages still go through **Razorpay, unchanged**. International packages now use
+PayGlocal's encrypted *paycollect* (hosted-redirect) flow, mirroring the Razorpay
+create → verify → fulfil flow.
+
+### What changed
+- **Removed Stripe** entirely: the `stripe` dependency, all `stripe*` settings and
+  model fields, the Stripe checkout branch, Stripe webhook and Stripe UI.
+- **New `server/utils/payglocal.js`** — PayGlocal crypto + API client (uses `jose`):
+  - **JWE**: the payment JSON is encrypted with PayGlocal's **public key**
+    (`RSA-OAEP-256` key-wrap, `A128CBC-HS256` content) → request body.
+  - **JWS**: the **SHA-256 digest** of that JWE is signed with the **merchant's
+    private key** (`RS256`) → `x-gl-token-external` header (`is-digested:true`,
+    `x-gl-enc:true`).
+  - `POST {apiBase}/gl/v1/payments/initiate/paycollect`, `Content-Type: text/plain`.
+  - Response `data.redirectUrl` (hosted checkout) + `data.statusUrl` (server-side
+    status re-check). Webhook JWS verification + `isPaidStatus`.
+- **`server/utils/payments.js`**: `gatewayFor('INTERNATIONAL') → 'PAYGLOCAL'`;
+  `createPayment` builds the travel payload and returns `{ redirectUrl, statusUrl, … }`;
+  `fetchPayGlocalStatus` + `constructPayGlocalEvent` replace the Stripe helpers.
+- **`websiteBookingController.js`**: stores the status URL on the booking; `confirmPayment`
+  re-checks PayGlocal status server-side (with amount+currency match) before marking PAID;
+  `payglocalWebhook` is the server-to-server safety net (verifies, re-checks status, fulfils).
+- **`server.js`**: `/api/public/webhooks/payglocal` (raw body) replaces the Stripe webhook.
+- **Settings + Company Profile UI**: PayGlocal fields (merchant id, environment UAT/PROD,
+  API base, public key + its kid, private key + its kid, return URL). Private key is masked.
+- **Models**: `WebsiteBooking.gateway` enum is now `RAZORPAY | PAYGLOCAL | NONE`, plus a
+  `gatewayStatusUrl` field. No destructive change to existing bookings.
+
+### Website flow (international package)
+1. Customer books → `POST /api/public/bookings` → server initiates PayGlocal and returns
+   `payment.redirectUrl`.
+2. Website **redirects the browser to `payment.redirectUrl`** (hosted checkout).
+3. Customer pays → PayGlocal redirects back to your **return URL** and fires a **webhook**.
+4. The return page calls `POST /api/public/bookings/:id/confirm` → server re-checks the real
+   status via `statusUrl` and marks the booking PAID (never trusts the browser).
+5. The webhook (`/api/public/webhooks/payglocal`) confirms independently if the browser closed.
+
+### Configure (Super Admin → Company Profile → Payment Gateways)
+1. In the **PayGlocal GCC Dashboard → Key Management**, generate/download your keys and note:
+   Merchant ID, PayGlocal **Public Key** + its **Key ID**, your **Private Key** + its **Key ID**.
+2. Enable PayGlocal, pick **UAT** (sets API base `https://api.uat.payglocal.in`), paste the
+   Merchant ID, both keys (PEM) and both key IDs, and set the **Payment return URL**
+   (e.g. `https://yoursite.com/payment/callback`).
+3. In the PayGlocal dashboard, set the **webhook URL** to
+   `https://your-api/api/public/webhooks/payglocal`.
+
+### How to test (UAT)
+1. Create an **INTERNATIONAL** package and book it on the website with UAT credentials loaded.
+2. You should be redirected to PayGlocal's UAT hosted checkout; pay with a UAT test card.
+3. On return, the booking shows **PAID** (confirm endpoint re-checked the status URL); verify
+   the webhook also marked it PAID (close the browser before returning to test the safety net).
+4. Check amount/currency match enforcement by confirming a tampered amount is rejected.
+5. Switch to **PROD** only after UAT passes end-to-end.
+
+### Important notes / limitations
+- The JWS/JWE **token construction** follows PayGlocal's documented scheme and its SDK
+  (`generateJWE`/`generateJWS`); the crypto is verified end-to-end locally (valid JWE that
+  decrypts to the payload, valid RS256 JWS whose payload is the SHA-256 digest of the JWE).
+  The exact protected-header field names are isolated and marked **VERIFY** in
+  `payglocal.js` — confirm them against the PayGlocal Node SDK / your UAT dashboard once your
+  keys are loaded. Per PayGlocal's email you may also drop in their official SDK in
+  `generateTokens()`.
+- The live UAT transaction must be run on your server with your real keys and outbound access
+  to `api.uat.payglocal.in`; it can't be exercised from the build environment.
+- No live secrets are stored in code — all PayGlocal credentials live in Company Profile
+  settings (private key masked on read). Set `SITE_PAYMENT_CALLBACK_URL` or the per-settings
+  return URL for the browser callback.
+
+Dependency change: removed `stripe`, added `jose@^5.9.6` — run `npm install` in `server/`.
+Verified: `node --check` on all changed files, module/export load, gateway routing,
+end-to-end JWE/JWS crypto test, and `vite build`.
+
+---
+
+## v70 — PayGlocal: fix payment status / callback (was always failing)
+
+The international (PayGlocal) checkout opened correctly, but **every payment showed as
+failed and the booking status never updated**. Root causes found and fixed (Razorpay /
+single‑invoice flows untouched):
+
+### What was wrong
+1. **Status check was unauthenticated (HTTP 401).** PayGlocal's status API
+   `GET /gl/v1/payments/{gid}/status` requires three signed headers
+   (`x-gl-token-external` JWS + `x-gl-merchantid` + `x-gl-kid`); the old code sent a bare
+   GET with none, so the status came back empty and the booking was never marked paid.
+2. **The callback was read the wrong way and pointed at the wrong URL.** PayGlocal does
+   NOT redirect with `?status=` and does NOT send a header‑signature webhook. It **POSTs
+   `x-gl-token`** (a JWT holding the result) **to your backend `merchantCallbackURL`**.
+   The old handler read a request header, and the callback URL was a front‑end page — so
+   the result never arrived.
+3. **Wrong field names** when reading the status (`data.Amount` / `data.txnCurrency`, not
+   `paymentData.totalAmount`).
+
+### What v70 does now
+- **Status check** (`getTransactionStatus`) signs a JWS and sends all three headers; it
+  tries the pre‑signed `data.statusUrl` first, then falls back to the gid status API.
+  Reads the correct `data.Amount` / `data.txnCurrency` fields.
+- **Backend callback** `POST /api/public/payment/payglocal/callback` reads `x-gl-token`
+  from the POST body (form or JSON), decodes the JWT, re‑checks the status API
+  (authoritative), marks the booking **PAID** + fulfils it (idempotent — safe on duplicate
+  callbacks), then **redirects the customer's browser** to your return page.
+- **Webhook** `POST /api/public/webhooks/payglocal` is the server‑to‑server safety net
+  (same processing, JSON reply) for when the browser closes early.
+- `merchantCallbackURL` is now built automatically from your **backend base URL**, so it
+  can't be misconfigured.
+
+### Corrected flow (international package)
+`Book → server initiates PayGlocal → website redirects browser to data.redirectUrl
+(hosted checkout) → customer pays → PayGlocal POSTs x-gl-token to
+/api/public/payment/payglocal/callback → server re‑checks the status API, marks PAID,
+fulfils → browser is redirected to your return page. Webhook confirms independently.`
+
+### Setup (Super Admin → Company Profile → Payment Gateways)
+- **Backend base URL** — your public API origin, e.g. `https://api.yoursite.com`.
+  PayGlocal will POST the result to `{base}/api/public/payment/payglocal/callback`.
+- **Customer return page** — a page on your front website, e.g.
+  `https://www.yoursite.com/payment/status`. The customer lands there with
+  `?booking=<no>&status=success|failed`.
+- In the **PayGlocal dashboard**, set the webhook URL to
+  `{base}/api/public/webhooks/payglocal`.
+
+### Callback URL — live vs local testing
+- **Live:** set Backend base URL to your real HTTPS API domain. Done.
+- **Local:** PayGlocal must POST to your server, and it **cannot reach `localhost`**. Run a
+  tunnel and use its HTTPS URL as the Backend base URL:
+  - `ngrok http 5000` (or your API port) → copy the `https://xxxx.ngrok-free.app` URL →
+    put it in **Backend base URL**. (cloudflared / localtunnel work the same way.)
+  - Keep it in UAT environment while testing.
+
+### Test cards (UAT)
+Use PayGlocal's official UAT test cards — the `4100 2800 0000 1007` Visa (exp `12/30`,
+any CVV) you already tried is one of theirs and should succeed. "Declined by the Issuer"
+means the card was a decline‑test card, not a code error.
+
+### Notes / limitations
+- The JWS payload PayGlocal expects for the status GET isn't fully specified in the public
+  docs; `signStatusToken()` signs a minimal claim. If the status GET ever returns 401 in
+  UAT, that signing payload is the one field to confirm with PayGlocal — everything else is
+  fixed. The server logs the status HTTP code + body to make this easy to spot.
+- New DB field: `settings.payglocalReturnUrl` (String, default `''`). No migration needed.
+
+Verified: `node --check` + module load, token‑decode + status‑status unit checks,
+end‑to‑end JWS crypto (from v69), and `vite build`.
+
+### v70.1 — International (PayGlocal) charged in INR
+
+Per requirement, website package payments now use **INR (₹) for both gateways** — PayGlocal
+(international) exactly like Razorpay (domestic). The package price is already in INR, so the
+PayGlocal checkout box now shows **₹ INR** (not `$ USD`), and the admin **Website Bookings**
+listing and detail show the amount in INR — because they display the booking's stored
+currency, which is now `INR`.
+
+- Changed: the website booking currency is `settings.currencyDomestic` (default `INR`) for all
+  package types (was `currencyInternational`/`USD` for international). `createPayment` falls back
+  to INR too. No UI change was needed — the listing/detail already render `booking.currency`.
+- `settings.currencyInternational` is no longer used for charging; leave it or ignore it.
+
+---
+
+## v71 — PayGlocal: why every payment "declined / fails" and status never shows
+
+Your PayGlocal UAT dashboard screenshots explain it exactly. There were TWO different
+things happening, and only one is a code issue:
+
+### A. The payments themselves were declining — this is a TEST‑CARD issue, not code
+- The INR ₹210 transactions reached PayGlocal and were **"Transaction Created
+  Successfully" (GL‑201‑001)** — so our encryption/initiation is correct.
+- They then ended as **"Customer Cancelled"** (the window was closed) or
+  **"Declined by the Issuer"** (the card you used simulates a decline).
+- The cards you tried (`4718 6091 0820 4366`, `4100 2800 0000 1007`) are **not success
+  test cards for your MID**, so PayGlocal declines them.
+- The USD **"System Error: Payload Decryption failed for GGL Pay PSP" (GL‑501‑001)**
+  came from clicking the **Google Pay** express button — Google Pay isn't enabled for
+  this UAT merchant. **Pay with the CARD form, not G Pay/Apple Pay, in UAT.**
+
+**➜ Use a PayGlocal SUCCESS test card.** Per PayGlocal's sandbox docs, the standard
+success cards are **Visa `4111 1111 1111 1111`** or **Mastercard `5132 5522 2222 3470`**
+(any future expiry, any 3‑digit CVV); `4000 0000 0000 0002` = issuer decline. These are
+generic numbers — **confirm the exact success test card validated for your MID with your
+PayGlocal rep** (GL docs say so explicitly). No code can make a decline card succeed.
+
+### B. Even a successful payment might not have updated your site — fixed in v71
+Two robustness gaps meant a *real* success could still fail to reflect:
+1. **Booking lookup could miss.** The callback matched the booking by `gid` only; if the
+   initiate response hadn't stored the gid, it found nothing. **Now it matches by `gid`
+   OR `merchantTxnId` (bookingNo).**
+2. **Confirmation depended solely on the Get‑Status API.** If that call had any signing
+   issue, nothing was ever marked PAID. **Now the booking is confirmed by EITHER of two
+   independent secure signals:** the authenticated Get‑Status API, **or** the
+   `x-gl-token` whose **signature we verify against PayGlocal's public key** (a verified
+   token is proof it came from PayGlocal). PAID if either confirms and amount+currency
+   match. The gid is also stored shape‑tolerantly (`resp.gid` or `resp.data.gid`).
+3. **Logging added** at every step (`[PayGlocal] …`) — token received, status‑API result,
+   verified‑token result, and the final PAID/not decision — so any remaining issue is
+   visible in the server log.
+
+### Step‑by‑step: get a successful test payment
+1. In **Company Profile → Payment Gateways**, make sure **Backend base URL** is your
+   public HTTPS API (live) or your tunnel URL (local, e.g. ngrok) and **Customer return
+   page** is set. In the PayGlocal dashboard set the webhook to
+   `{base}/api/public/webhooks/payglocal`.
+2. Book an international package → PayGlocal checkout opens (₹ INR).
+3. Choose **Credit/Debit card** (NOT G Pay). Enter **`4111 1111 1111 1111`**, any future
+   expiry, any CVV; complete the 3DS/OTP step the sandbox shows.
+4. PayGlocal POSTs `x-gl-token` to `/api/public/payment/payglocal/callback`; the server
+   confirms (status API or verified token), marks the booking **PAID**, fulfils it, and
+   redirects the browser to your return page with `?status=success`.
+5. Check the server log for the `[PayGlocal]` lines, and **Website Bookings** should show
+   the booking as **PAID** (INR).
+
+### If it still shows failed after a success card
+Read the server log `[PayGlocal]` lines:
+- `status-API result … null` and `verified-token result … paid:true` → the status API
+  signing needs PayGlocal's confirmation, but the verified token already confirms PAID, so
+  it should still mark paid. If both are null, the public key in settings is wrong/format
+  mismatch (paste the PayGlocal **public** key exactly, PEM).
+- `no booking for gid=… txn=…` → the callback's merchantTxnId didn't match a bookingNo
+  (shouldn't happen now with the OR lookup).
+
+Files: `server/utils/payglocal.js` (verifyCallbackToken + X.509/SPKI key import),
+`server/utils/payments.js` (verifyPayGlocalToken, shape‑tolerant gid), 
+`server/controllers/websiteBookingController.js` (OR lookup, two‑signal confirm, logging).
+No DB change. Verified: `node --check`, token‑verify unit test (valid passes, tampered →
+null), and `vite build`.
+
+---
+
+## v71 (update) — "page stops on the callback URL / no success message, no redirect"
+
+### What your screenshots showed
+- PayGlocal dashboard: `WEB-67750917` = **Sent For Capture** and the test page = **PAID**
+  → the success + confirmation path is working.
+- But one window ended on `localhost:5000/api/public/payment/payglocal/callback`
+  showing **"Payment received. You can close this window."** and never went back to the
+  return/test page. That text is the callback's *error* branch — so the handler **threw**
+  and the browser was left stranded instead of being redirected.
+
+### Why it happened (root cause)
+In the callback, the booking was saved **PAID** and then `fulfilBooking()` (create
+customer + invoice + send email) ran **inside the same try**. If fulfilment threw (e.g.
+SMTP/Mailtrap hiccup, a DB validation), the `catch` fired and returned the dead-end
+"Payment received" page — **no redirect**, even though the payment was already PAID. On a
+decline the handler could likewise fall through without sending the browser anywhere
+useful, so "no message" showed.
+
+### What changed (proper flow now)
+1. **Fulfilment can no longer break the redirect.** `fulfilBooking()` is wrapped in its
+   own try/catch inside `processPayGlocalResult`; the payment is already saved PAID, so a
+   fulfilment error is logged and the flow continues.
+2. **The callback has ONE exit — always a redirect.** Success, decline, or even an
+   internal error all end with `res.redirect(302, returnPage?booking=…&status=success|failed)`.
+   The browser is never left on the backend `/callback` URL again.
+3. **Return page is always resolved** (`payglocalReturnUrl` → `SITE_PAYMENT_RETURN_URL`
+   → front site `/payment/status` → built-in `/payglocal-test`), so there's no "no base"
+   dead-end page.
+4. **GET redirects supported.** Added `app.get('…/payglocal/callback', …)` and the token
+   is now also read from the query string (`?x-gl-token=…`), in case PayGlocal returns the
+   browser with a GET instead of an auto-submitted POST.
+5. Removed the stray `console.log("", req)` debug line.
+
+### The flow, end to end
+1. Customer pays on PayGlocal's hosted page (₹ INR) with a **card** (not G Pay).
+2. PayGlocal sends the browser to `…/api/public/payment/payglocal/callback` (POST
+   auto-submit, or GET) **and** POSTs the webhook to `…/webhooks/payglocal`.
+3. The callback finds the booking (gid **or** bookingNo), confirms via the Get-Status API
+   **or** the signature-verified token, marks **PAID** + fulfils (fulfil errors can't block).
+4. The callback **302-redirects** the browser to your return page with
+   `?booking=<no>&status=success` (or `failed` on decline/cancel).
+5. Your return page (`/payglocal-test` in UAT, or the front site `/payment/status` live)
+   reads those params, shows the message, and reads the **stored** booking status as the
+   source of truth. A decline now arrives as `status=failed` and shows a failed message.
+
+### Test cards (reminder)
+- **Success:** Visa `4111 1111 1111 1111` / MC `5132 5522 2222 3470` (any future expiry, any CVV).
+- **Decline:** `4000 0000 0000 0002` → now redirects back with `status=failed`.
+- Pay with the **card form**, not the Google Pay / Apple Pay buttons (not enabled in UAT).
+
+No database change. Files: `server/controllers/websiteBookingController.js`
+(single-exit redirect, isolated fulfilment, query-token read), `server/server.js` (GET route).
+
+---
+
+## v71 (update 2) — invoice not created after PAID + "Inprogress" on dashboard
+
+Your server log confirmed the redirect fix works (`redirecting browser -> …/payglocal-test?
+booking=WEB-73872710&status=success`, test page = PAID). It also surfaced two things:
+
+### 1. Fix — invoice/Order was failing after payment (now fixed)
+Log: `fulfilBooking failed … services.0.passengers.0.name: Cast to string failed for value
+"{ firstName:'Test', lastName:'Passenger', … }" (type Object)`.
+Website passengers are stored as **objects** (`{firstName,lastName,…}`), but the Order
+service line expects `passengers: [{ name: "<string>" }]`. The code was wrapping the whole
+object as `name`, so the Order (and its invoice) never saved — the payment was marked PAID
+but no booking Order/invoice was created. Now the full name is built from the object
+(`"Test Passenger"`), handling both object and plain-string passengers. The invoice is
+created on every successful payment.
+
+### 2. Fix — currency guard relaxed (settlement currency)
+Log: `status-API result … "currency":"USD"` while the booking is INR. PayGlocal's Get-Status
+API returns the merchant **settlement** currency (USD here), which can differ from the
+charged currency (₹ INR on the hosted page). The confirmation now uses the **amount** as the
+hard guard and only logs a note on a currency difference, so a correct payment is never
+rejected over the settlement-currency label. (The verified token remains the security anchor.)
+
+### 3. Explanation — "Inprogress" vs "Sent For Capture" on the PayGlocal dashboard
+This is **PayGlocal behaviour, not a code issue**:
+- At initiate the transaction is `INPROGRESS` (GL-201-001, "Transaction Created Successfully").
+- After the customer pays it becomes **`SENT_FOR_CAPTURE`** — this is the UAT **success**
+  state, and it's exactly what our status API reads to mark the booking PAID.
+- On the dashboard **list**, a just-completed transaction can briefly show "Inprogress" and
+  then flip to "Sent For Capture" once PayGlocal queues the capture — your older rows
+  (15:52, 15:59, 16:05) already show "Sent For Capture". **Refresh the dashboard after a
+  minute** and the newest row updates too. There is no further status to wait for in UAT;
+  `SENT_FOR_CAPTURE` = authorised and sent for capture/settlement.
+
+So your testing page showing **PAID/success** is correct — the dashboard just reflects the
+capture queue with a short delay. No database change. File:
+`server/controllers/websiteBookingController.js` (passenger name mapping, amount-first guard).
+

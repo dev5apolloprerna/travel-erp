@@ -2,7 +2,8 @@ import Customer from '../models/Customer.js';
 import Order from '../models/Order.js';
 import Payment from '../models/Payment.js';
 import User, { ROLES } from '../models/User.js';
-import { scopeToOrg, ownsOrg } from '../middleware/auth.js';
+import { scopeToOrg, ownsOrg, isManagerUser } from '../middleware/auth.js';
+import { orderVisibility, canSeeOrder, resolveAssignedEmployee, resolveCompanyMaster, orderListFilters } from '../utils/orderAccess.js';
 import { resolveOrgId } from '../utils/orgContext.js';
 import Service from '../models/Service.js';
 import Settings from '../models/Settings.js';
@@ -45,6 +46,7 @@ export const createCustomer = async (req, res) => {
 
   const customer = await Customer.create({
     name, mobile, email, city, state, stateCode, gstNumber, address, createdBy: req.user._id, organizationId: orgId,
+    tally: req.body.tally && typeof req.body.tally === 'object' ? req.body.tally : {},   // optional Tally-style details
   });
 
   // auto-create (or update) a retail customer portal login + (simulated) email.
@@ -110,16 +112,22 @@ export const deleteCustomerDocument = async (req, res) => {
 // ---- Orders ----
 export const listOrders = async (req, res) => {
   const filter = scopeToOrg({ module: 'RETAIL' }, req);
-  // employees see only their own orders (admin sees all)
-  if (req.user.role === ROLES.EMPLOYEE) filter.createdBy = req.user._id;
-  // a logged-in retail customer only ever sees their own bookings — enforce it
-  // server-side (don't rely on the client passing the right customerId).
+  // req: hierarchy + assignment visibility. Employees see orders assigned to them or a
+  // subordinate (or created by them/a subordinate); managers/admins see all in their org.
   if (req.user.role === ROLES.RETAIL_CUSTOMER) {
+    // a logged-in retail customer only ever sees their own bookings — enforce server-side.
     filter.customerId = req.user.customerId;
-  } else if (req.query.customerId) {
-    filter.customerId = req.query.customerId;
+  } else {
+    const { filter: vis } = await orderVisibility(req);
+    Object.assign(filter, vis);
+    if (req.query.customerId) filter.customerId = req.query.customerId;
   }
-  const orders = await Order.find(filter).populate('customerId', 'name email').sort('-createdAt');
+  // req #3: optional from/to date + service filters (inclusive, combinable).
+  Object.assign(filter, orderListFilters(req.query));
+  const orders = await Order.find(filter)
+    .populate('customerId', 'name email')
+    .populate('assignedEmployee', 'name')
+    .sort('-createdAt');
   res.json(orders);
 };
 
@@ -149,12 +157,16 @@ export const latestPassengers = async (req, res) => {
 };
 
 export const getOrder = async (req, res) => {
-  const order = await Order.findById(req.params.id).populate('customerId');
+  const order = await Order.findById(req.params.id)
+    .populate('customerId').populate('assignedEmployee', 'name').populate('companyMasterId', 'name');
   if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
   // A retail customer may only open their OWN order (not another customer's in the same org).
   if (req.user.role === ROLES.RETAIL_CUSTOMER) {
     const ownerId = String(order.customerId?._id || order.customerId || '');
     if (ownerId !== String(req.user.customerId)) return res.status(404).json({ message: 'Order not found' });
+  } else if (!(await canSeeOrder(order, req))) {
+    // req: an employee cannot open an order that isn't assigned to them or a subordinate.
+    return res.status(404).json({ message: 'Order not found' });
   }
   const payments = await Payment.find({ orderId: order._id }).sort('createdAt');
   res.json({ order, payments });
@@ -217,6 +229,12 @@ export const createOrder = async (req, res) => {
 
   const t = await buildOrderServices(services || [], invoiceType);
 
+  // req: validate & resolve assigned employee + company master (both optional).
+  const asn = await resolveAssignedEmployee(req, req.body.assignedEmployee);
+  if (!asn.ok) return res.status(400).json({ message: asn.message });
+  const cm = await resolveCompanyMaster(req, req.body.companyMasterId);
+  if (!cm.ok) return res.status(400).json({ message: cm.message });
+
   const orgId = await resolveOrgId(req);
   const order = await Order.create({
     module: 'RETAIL', customerId,
@@ -224,6 +242,8 @@ export const createOrder = async (req, res) => {
     services: t.services,
     invoiceType: t.invoiceType,
     createdBy: req.user._id,
+    assignedEmployee: asn.value,
+    companyMasterId: cm.value,
     organizationId: orgId,
   });
   await logActivity(req, {
@@ -236,15 +256,30 @@ export const createOrder = async (req, res) => {
 export const updateOrder = async (req, res) => {
   const order = await Order.findById(req.params.id);
   if (!order || !ownsOrg(order, req)) return res.status(404).json({ message: 'Order not found' });
-  // req #1: editing is only allowed BEFORE the invoice is generated. Enforced on the
-  // backend (not just hidden in the UI) so the restriction can't be bypassed by a direct
-  // API request. A cancelled order is likewise read-only.
-  if (order.invoiceGenerated)
-    return res.status(400).json({ message: 'This order cannot be edited because its invoice has already been generated.' });
+  // req: an employee can only edit an order assigned to them or a subordinate.
+  if (!(await canSeeOrder(order, req))) return res.status(404).json({ message: 'Order not found' });
+  // req: after an invoice is generated, the ASSIGNED EMPLOYEE can no longer edit the order,
+  // but an authorized MANAGER/ADMIN still can. We never modify the issued invoice itself.
+  if (order.invoiceGenerated && !(await isManagerUser(req.user)))
+    return res.status(400).json({ message: 'This order already has an invoice; only a manager can edit it now.' });
   if (order.cancelled)
     return res.status(400).json({ message: 'This order has been cancelled and can no longer be edited.' });
   if (order.clubbed)
     return res.status(400).json({ message: 'This order was clubbed into a combined invoice and can no longer be edited.' });
+
+
+  // req: assignment + company master changes (optional).
+  if (req.body.assignedEmployee !== undefined) {
+    const asn = await resolveAssignedEmployee(req, req.body.assignedEmployee);
+    if (!asn.ok) return res.status(400).json({ message: asn.message });
+    order.assignedEmployee = asn.value;
+  }
+  if (req.body.companyMasterId !== undefined) {
+    const cm = await resolveCompanyMaster(req, req.body.companyMasterId);
+    if (!cm.ok) return res.status(400).json({ message: cm.message });
+    order.companyMasterId = cm.value;
+  }
+
   const { services, invoiceType, isPackage } = req.body;
   const wantPackage = isPackage === undefined ? order.isPackage : !!isPackage;
   if (services && wantPackage) {

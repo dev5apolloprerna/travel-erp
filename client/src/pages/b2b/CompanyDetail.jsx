@@ -8,6 +8,7 @@ import {
   Field, Input, Select, Textarea, Badge, money,
 } from '../../components/ui';
 import DocumentManager from '../../components/ui/DocumentManager';
+import TallyFields from '../../components/TallyFields';
 import { useShellBase } from '../../hooks/useShellBase';
 
 export default function CompanyDetail() {
@@ -69,6 +70,7 @@ function InfoTab({ company, onSaved }) {
     contactNumber: company.contactNumber || '', email: company.email || '',
     billingAddress: company.billingAddress || '', creditTerms: company.creditTerms || 'None',
     city: company.city || '', state: company.state || '', stateCode: company.stateCode || '',
+    tally: company.tally || {},
   });
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const save = async () => { await api.put(`/b2b/companies/${company._id}`, form); onSaved(); };
@@ -91,6 +93,7 @@ function InfoTab({ company, onSaved }) {
         </Field>
         <div className="sm:col-span-2"><Field label="Billing address"><Textarea rows={2} value={form.billingAddress} onChange={set('billingAddress')} /></Field></div>
       </div>
+      <TallyFields value={form.tally || {}} onChange={(tally) => setForm((f) => ({ ...f, tally }))} />
       <p className="mt-3 text-xs text-ink-muted">
         State decides the tax split on invoices — same state as your company → CGST + SGST, otherwise IGST.
       </p>
@@ -315,10 +318,23 @@ function PaymentsTab({ id, payments, orders = [], outstanding, onChange }) {
 }
 
 // ---------- Booking history tab ----------
-function OrdersTab({ orders, companyId, base }) {
+const B2B_SERVICE_TYPES = ['FLIGHT', 'HOTEL', 'BUS', 'RAILWAY', 'CAB', 'EVENT', 'VISA', 'DINNER', 'PACKAGE'];
+function OrdersTab({ orders: initialOrders, companyId, base }) {
   const nav = useNavigate();
   const { can } = useAuth();
   const canBookOrder = can('retail-orders', 'CREATE');   // Orders permission (same as the listings)
+  // req #3: date/service filters on the B2B order list (server-side, combinable).
+  const [orders, setOrders] = useState(initialOrders || []);
+  const [filters, setFilters] = useState({ fromDate: '', toDate: '', service: '' });
+  useEffect(() => { setOrders(initialOrders || []); }, [initialOrders]);
+  const loadFiltered = (f = filters) => {
+    const q = {};
+    if (f.fromDate) q.fromDate = f.fromDate;
+    if (f.toDate) q.toDate = f.toDate;
+    if (f.service) q.service = f.service;
+    return api.get(`/b2b/companies/${companyId}/orders`, { params: q }).then((r) => setOrders(r.data));
+  };
+  const resetFilters = () => { const f = { fromDate: '', toDate: '', service: '' }; setFilters(f); loadFiltered(f); };
   const download = async (o) => {
     const res = await api.get(`/invoices/${o._id}/pdf`, { responseType: 'blob' });
     const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
@@ -337,6 +353,21 @@ function OrdersTab({ orders, companyId, base }) {
           </button>
         </div>
       )}
+      {/* req #3: From/To date + Service filters with Apply/Reset. */}
+      <div className="mb-3 grid gap-3 rounded-lg border border-line bg-canvas p-3 sm:grid-cols-4">
+        <Field label="From date"><Input type="date" value={filters.fromDate} onChange={(e) => setFilters((f) => ({ ...f, fromDate: e.target.value }))} /></Field>
+        <Field label="To date"><Input type="date" value={filters.toDate} onChange={(e) => setFilters((f) => ({ ...f, toDate: e.target.value }))} /></Field>
+        <Field label="Service">
+          <Select value={filters.service} onChange={(e) => setFilters((f) => ({ ...f, service: e.target.value }))}>
+            <option value="">All services</option>
+            {B2B_SERVICE_TYPES.map((s) => <option key={s} value={s}>{s}</option>)}
+          </Select>
+        </Field>
+        <div className="flex items-end gap-2">
+          <button onClick={() => loadFiltered()} className="btn-primary btn-sm">Apply</button>
+          <button onClick={resetFilters} className="btn-ghost btn-sm">Reset</button>
+        </div>
+      </div>
       <Table head={['Order', 'Type', 'Requested by', 'Services', 'Invoice', 'Net amount', 'Date']}>
         {orders.length === 0 && <EmptyRow span={7} text="No orders yet." />}
         {orders.map((o) => (
@@ -348,7 +379,7 @@ function OrdersTab({ orders, companyId, base }) {
             <td className="td">
               {o.invoiceGenerated
                 ? <button onClick={() => nav(`${base}/invoices/${o._id}/generate`)} className="font-mono text-brand hover:underline">{o.invoiceNo}</button>
-                : <button onClick={() => nav(`${base}/invoices/${o._id}/generate`)} className="btn-ghost btn-sm">Generate</button>}
+                : <button onClick={() => nav(`${base}/invoices/${o._id}/generate`)} className="btn-ghost btn-sm">Push to 360</button>}
             </td>
             <td className="td">{o.invoiceGenerated ? money(o.netInvoiceAmount) : '—'}</td>
             <td className="td">{new Date(o.createdAt).toLocaleDateString('en-IN')}</td>

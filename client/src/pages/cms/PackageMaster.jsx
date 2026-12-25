@@ -196,7 +196,7 @@ export default function PackageMaster() {
                   </label>
                 </div>
                 <p className="text-xs text-ink-muted sm:col-span-3">
-                  Domestic packages are paid through Razorpay, international through Stripe.
+                  Domestic packages are paid through Razorpay, international through PayGlocal.
                 </p>
               </div>
             )}

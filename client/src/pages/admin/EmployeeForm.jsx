@@ -20,13 +20,18 @@ export default function EmployeeForm() {
   const [services, setServices] = useState([]);
   const [opts, setOpts] = useState({ city: [], department: [], designation: [] });
   const [error, setError] = useState('');
+  const [managers, setManagers] = useState([]);   // req #5: Report To candidates
+  const [departments, setDepartments] = useState([]);   // req #3
   const [form, setForm] = useState({
     name: '', email: '', phone: '', password: '', employeeTypes: ['DOMESTIC'],
     menus: [], permissions: {}, modules: [], services: [], isActive: true, hr: {},
+    reportsTo: '', designation: 'EMPLOYEE', departmentId: '',
   });
 
   useEffect(() => {
     api.get('/services').then((r) => setServices(r.data));
+    api.get('/auth/employees/assignable').then((r) => setManagers(r.data || [])).catch(() => {});
+    api.get('/fit/departments').then((r) => setDepartments(r.data || [])).catch(() => {});
     // Dropdown sources for the HR section (shared owner master options; reachable by
     // both Super Admin and Company Owner). Failures degrade to an empty list.
     ['city', 'department', 'designation'].forEach((k) =>
@@ -45,6 +50,9 @@ export default function EmployeeForm() {
           menus: e.menus || [], permissions: perms, modules: e.modules || [],
           services: (e.services || []).map((s) => s._id || s),
           isActive: e.isActive !== false, hr: e.hr || {},
+          reportsTo: e.reportsTo?._id || e.reportsTo || '',
+          designation: e.designation || 'EMPLOYEE',
+          departmentId: e.departmentId?._id || e.departmentId || '',
         });
       });
     }
@@ -109,7 +117,7 @@ export default function EmployeeForm() {
   };
 
   return (
-    <div className="max-w-3xl">
+    <div className="w-full">
       <PageHeader eyebrow="Administration" title={editing ? 'Edit employee' : 'Create employee'} />
 
       {error && <div className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</div>}
@@ -135,6 +143,26 @@ export default function EmployeeForm() {
                 </button>
               ))}
             </div>
+          </Field>
+          <Field label="Designation">
+            <Select value={form.designation} onChange={(e) => setForm({ ...form, designation: e.target.value })}>
+              <option value="EMPLOYEE">Employee</option>
+              <option value="MANAGER">Manager</option>
+            </Select>
+          </Field>
+          <Field label="Department">
+            <Select value={form.departmentId || ''} onChange={(e) => setForm({ ...form, departmentId: e.target.value })}>
+              <option value="">— None —</option>
+              {departments.map((d) => <option key={d._id} value={d._id}>{d.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="Report to (manager)">
+            <Select value={form.reportsTo || ''} onChange={(e) => setForm({ ...form, reportsTo: e.target.value })}>
+              <option value="">— None (top level) —</option>
+              {managers.filter((m) => String(m._id) !== String(id) && m.designation === 'MANAGER').map((m) => (
+                <option key={m._id} value={m._id}>{m.name}</option>
+              ))}
+            </Select>
           </Field>
           <Field label="Account status">
             <Select value={form.isActive ? 'active' : 'inactive'} onChange={(e) => setForm({ ...form, isActive: e.target.value === 'active' })}>
