@@ -325,6 +325,7 @@ export default function BookingFlow() {
                 </div>
                 {svc ? (
 
+
                     <ServiceBookingForm serviceName={svc.name} value={b.entry} onChange={(next) => setLine(i, { entry: next })} />
                     <div className="mt-4">
                       <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">Passengers</div>
