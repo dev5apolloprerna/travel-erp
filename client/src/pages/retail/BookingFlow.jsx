@@ -323,6 +323,19 @@ export default function BookingFlow() {
                   )}
                 </div>
                 {svc ? (
+
+                <div className="space-y-4">
+                    <ServiceBookingForm serviceName={svc.name} value={b.entry} onChange={(next) => setLine(i, { entry: next })} />
+                    <div className="mt-4">
+                      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">Passengers</div>
+                      {(b.entry.passengers || []).map((p, pi) => (
+                        <PassengerFields key={pi} value={p} index={pi}
+                          onChange={(next) => setLine(i, { entry: { ...b.entry, passengers: (b.entry.passengers || []).map((x, xi) => (xi === pi ? next : x)) } })}
+                          onRemove={(b.entry.passengers || []).length > 1 ? () => setLine(i, { entry: { ...b.entry, passengers: (b.entry.passengers || []).filter((_, xi) => xi !== pi) } }) : undefined} />
+                      ))}
+                      <button type="button" onClick={() => setLine(i, { entry: { ...b.entry, passengers: [...(b.entry.passengers || []), { name: '' }] } })} className="btn-ghost btn-sm">+ Add passenger</button>
+                    </div>
+                  </div>
                   <ServiceBookingForm serviceName={svc.name} value={b.entry} onChange={(next) => setLine(i, { entry: next })} />
                 ) : <p className="text-sm text-ink-muted">Choose a service to enter its booking details.</p>}
               </Card>
