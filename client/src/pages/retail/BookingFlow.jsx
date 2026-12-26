@@ -3,7 +3,6 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { PageHeader, Card, Field, Select } from '../../components/ui';
-
 import OrderAssignmentFields from '../../components/OrderAssignmentFields';
 import { iconFor } from '../shared/serviceForms';
 import MultiEntryBookingForm from '../shared/MultiEntryBookingForm';
@@ -324,18 +323,6 @@ export default function BookingFlow() {
                   )}
                 </div>
                 {svc ? (
-
-                    <ServiceBookingForm serviceName={svc.name} value={b.entry} onChange={(next) => setLine(i, { entry: next })} />
-                    <div className="mt-4">
-                      <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">Passengers</div>
-                      {(b.entry.passengers || []).map((p, pi) => (
-                        <PassengerFields key={pi} value={p} index={pi}
-                          onChange={(next) => setLine(i, { entry: { ...b.entry, passengers: (b.entry.passengers || []).map((x, xi) => (xi === pi ? next : x)) } })}
-                          onRemove={(b.entry.passengers || []).length > 1 ? () => setLine(i, { entry: { ...b.entry, passengers: (b.entry.passengers || []).filter((_, xi) => xi !== pi) } }) : undefined} />
-                      ))}
-                      <button type="button" onClick={() => setLine(i, { entry: { ...b.entry, passengers: [...(b.entry.passengers || []), { name: '' }] } })} className="btn-ghost btn-sm">+ Add passenger</button>
-                    </div>
-                  </>
                   <ServiceBookingForm serviceName={svc.name} value={b.entry} onChange={(next) => setLine(i, { entry: next })} />
                 ) : <p className="text-sm text-ink-muted">Choose a service to enter its booking details.</p>}
               </Card>
@@ -343,7 +330,6 @@ export default function BookingFlow() {
           })}
 
           <button type="button" onClick={addLine} className="btn-accent btn-sm">+ Add service to package</button>
-
 
           {/* v64: ONE shared passenger section for the whole package. Entered once and applied
               to every service above — service-specific details stay on each service card. */}
@@ -359,7 +345,6 @@ export default function BookingFlow() {
             <button type="button" onClick={() => setPkgPassengers((prev) => [...prev, { name: '' }])} className="btn-ghost btn-sm">+ Add passenger</button>
           </Card>
 
-
           <div className="flex gap-2">
             <button onClick={save} disabled={saving} className="btn-primary">{saving ? 'Saving…' : (editId ? 'Update package' : 'Save package booking')}</button>
           </div>
@@ -368,7 +353,6 @@ export default function BookingFlow() {
       ) : !chosen ? (
         /* -------------------- SINGLE MODE: service picker -------------------- */
         <Card title={`Choose service — ${typeLabel}`}>
-
           {bookable.length === 0 ? (
             <p className="text-sm text-ink-muted">
               No {invoiceType.toLowerCase()} services available. Add them under <b>Administration → Service Master</b>,

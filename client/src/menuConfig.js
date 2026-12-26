@@ -52,12 +52,6 @@ export const MENU = [
       { key: 'cms-bookings', label: 'Website Bookings', to: '/app/cms/bookings' },
       { key: 'cms-other-pages', label: 'Other Pages', to: '/app/cms/other-pages' },
       { key: 'cms-inquiries', label: 'Inquiries', to: '/app/cms/inquiries' },
-
-      { key: 'master-cluster', label: 'Cluster', to: '/app/masters/clusters' },
-      { key: 'master-division', label: 'Division', to: '/app/masters/divisions' },
-      { key: 'master-grade', label: 'Grade', to: '/app/masters/grades' },
-      { key: 'master-department', label: 'Department', to: '/app/masters/departments' },
-
     ],
   },
 
@@ -131,18 +125,6 @@ export const MENU = [
       { key: 'reports-hub', label: 'All Reports', to: '/app/reports', end: true },
     ],
   },
-
-  // ---- Reports (v60) ----
-  // Super-Admin only for now. The `reports-hub` key is NOT in ALWAYS_ALLOWED or
-  // CO_ALLOWED and is never seeded into any user's `menus`, so visibleMenu() only
-  // surfaces it when `all` (SUPER_ADMIN) is true. Future per-user report rights
-  // (backend keyed `reports.<id>`) can grant this entry to other roles later.
-  {
-    section: 'Reports', area: 'reports',
-    items: [
-      { key: 'reports-hub', label: 'All Reports', to: '/app/reports', end: true },
-    ],
-  },
 ];
 
 // Per-menu icon used by the collapsed (icon-only) sidebar rail — req (v50 Task 1). Kept as a lookup
@@ -155,8 +137,6 @@ const MENU_ICONS = {
   'cms-categories': '🗂️', 'cms-destinations': '📍', 'cms-packages': '🧳', 'cms-content': '💬',
   'cms-banners': '🖼️', 'cms-videos': '🎬', 'cms-team': '👔', 'cms-travel-inspiration': '💡',
   'cms-customize-trip': '✏️', 'cms-bookings': '🌐', 'cms-other-pages': '📄', 'cms-inquiries': '📩',
-
-  'admin-supplier-invoices': '📥', 'admin-credit-notes': '🧾', 'admin-settings': '🏷️',
   'admin-supplier-invoices': '📥', 'admin-credit-notes': '🧾', 'admin-club-invoices': '🔗', 'admin-settings': '🏷️',
   'my-profile': '👤', 'change-password': '🔑',
   'admin-company-owners': '👑', 'admin-services': '🧩', 'admin-employees': '👥',
