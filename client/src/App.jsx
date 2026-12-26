@@ -68,10 +68,15 @@ import MemberPortal from './pages/portal/MemberPortal';
 import MainCompanies from './pages/org/MainCompanies';
 import SupplierInvoices from './pages/org/SupplierInvoices';
 import CreditNotes from './pages/invoice/CreditNotes';
+import ActivityLogs from './pages/admin/ActivityLogs';
+import ReportsHub from './pages/reports/ReportsHub';
+import ReportView from './pages/reports/ReportView';
+
 import ClubInvoices from './pages/invoice/ClubInvoices';
 import ActivityLogs from './pages/admin/ActivityLogs';
 import ReportsHub from './pages/reports/ReportsHub';
 import ReportView from './pages/reports/ReportView';
+
 import OwnerLayout from './pages/owner/OwnerLayout';
 import OwnerDashboard from './pages/owner/OwnerDashboard';
 import MasterList from './pages/owner/MasterList';
@@ -196,6 +201,7 @@ export default function App() {
         <Route path="org/main-companies" element={<MainCompanies />} />
         <Route path="org/supplier-invoices" element={<SupplierInvoices />} />
         <Route path="invoices/credit-notes" element={<CreditNotes />} />
+
         <Route path="invoices/club" element={<SAOnly><ClubInvoices /></SAOnly>} />
         <Route path="activity-logs" element={<ActivityLogs />} />
 
@@ -203,6 +209,7 @@ export default function App() {
             for the future per-user-rights extension point. */}
         <Route path="reports" element={<SAOnly><ReportsHub /></SAOnly>} />
         <Route path="reports/:id" element={<SAOnly><ReportView /></SAOnly>} />
+
         <Route path="admin/employees/new" element={<EmployeeForm />} />
         <Route path="admin/employees/:id" element={<EmployeeForm />} />
         <Route path="admin/roles" element={<RoleList />} />

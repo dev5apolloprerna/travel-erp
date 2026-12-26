@@ -2695,8 +2695,6 @@ Verified: `vite build` OK; `node --check` on changed server files; schema
 validation test (blank + filled dates) passes; charge-head breakdown reconciles
 to Net; grouped PDF renders.
 
----
-
 ## v63 — Professional Sales report PDFs (layout + pagination fixes)
 
 Rebuilt the report PDF layout engine (`server/utils/reportPdf.js`) to fix the
@@ -3280,3 +3278,4 @@ This is **PayGlocal behaviour, not a code issue**:
 So your testing page showing **PAID/success** is correct — the dashboard just reflects the
 capture queue with a short delay. No database change. File:
 `server/controllers/websiteBookingController.js` (passenger name mapping, amount-first guard).
+

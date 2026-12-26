@@ -94,6 +94,10 @@ export default function Sidebar({ drawer = false, collapsed = false, onClose }) 
             submenus with in-menu search, instead of the generic section list. */}
         {resolvedArea === 'reports' && <ReportsNav />}
 
+        {/* Reports area (v60.1): render the report catalog as expandable category
+            submenus with in-menu search, instead of the generic section list. */}
+        {resolvedArea === 'reports' && <ReportsNav />}
+
         {/* Section is chosen from the compact selector in the header (req #3). */}
         {resolvedArea !== 'reports' && (
         <div className="mt-3 border-t border-subtle pt-2">
@@ -125,10 +129,31 @@ export default function Sidebar({ drawer = false, collapsed = false, onClose }) 
                 )}
               </div>
             );
+
           })}
         </div>
         )}
       </nav>
+
+          return (
+            <div key={gi} className="mt-3">
+              <button
+                type="button"
+                onClick={() => toggle(group.section)}
+                aria-expanded={isOpen}
+                className={`mt-0.5 flex w-full items-center justify-between rounded-lg px-[18px] py-2.5 text-[10.5px] font-bold uppercase tracking-wider transition ${
+                  hasActive ? 'text-brand' : 'text-ink-muted hover:bg-faint'
+                }`}
+              >
+                <span>{group.section}</span>
+                <svg
+                  viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2"
+                  className={`h-3 w-3 shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}
+                  aria-hidden="true"
+                >
+                  <path d="M7 5l6 5-6 5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
 
       {/* Collapsed icon rail — desktop collapsed only. Icons with native tooltips (title) + aria-label;
           active highlighting preserved; navigation works without a refresh (NavLink). */}
