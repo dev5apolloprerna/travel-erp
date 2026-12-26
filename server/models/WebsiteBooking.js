@@ -71,7 +71,6 @@ const websiteBookingSchema = new mongoose.Schema(
     // read as null. (MongoDB is schemaless, so no SQL migration is needed; adding this field is safe
     // for existing documents.)
     pending: { type: Boolean, default: null },
-
   },
   { timestamps: true }
 );
