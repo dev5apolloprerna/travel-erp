@@ -28,6 +28,8 @@ import ServiceMaster from './pages/masters/ServiceMaster';
 
 import EmployeeListAdmin from './pages/admin/EmployeeList';
 import EmployeeForm from './pages/admin/EmployeeForm';
+import RoleList from './pages/admin/RoleList';
+import RoleForm from './pages/admin/RoleForm';
 import CompanyOwnerList from './pages/admin/CompanyOwnerList';
 import CompanyOwnerForm from './pages/admin/CompanyOwnerForm';
 
@@ -203,6 +205,9 @@ export default function App() {
         <Route path="reports/:id" element={<SAOnly><ReportView /></SAOnly>} />
         <Route path="admin/employees/new" element={<EmployeeForm />} />
         <Route path="admin/employees/:id" element={<EmployeeForm />} />
+        <Route path="admin/roles" element={<RoleList />} />
+        <Route path="admin/roles/new" element={<RoleForm />} />
+        <Route path="admin/roles/:id" element={<RoleForm />} />
         {/* Company Owner account management — Super Admin only (req #3) */}
         <Route path="admin/company-owners" element={<SAOnly><CompanyOwnerList /></SAOnly>} />
         <Route path="admin/company-owners/new" element={<SAOnly><CompanyOwnerForm /></SAOnly>} />
@@ -249,6 +254,9 @@ export default function App() {
         <Route path="admin/employees" element={<EmployeeListAdmin />} />
         <Route path="admin/employees/new" element={<EmployeeForm />} />
         <Route path="admin/employees/:id" element={<EmployeeForm />} />
+        <Route path="admin/roles" element={<RoleList />} />
+        <Route path="admin/roles/new" element={<RoleForm />} />
+        <Route path="admin/roles/:id" element={<RoleForm />} />
         <Route path="invoices/:orderId/generate" element={<InvoiceGenerate />} />
         <Route path="invoices/:orderId/push360" element={<Push360Bifurcation />} />
 

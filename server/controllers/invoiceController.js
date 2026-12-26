@@ -271,7 +271,6 @@ export const generateInvoiceNo = async (req, res) => {
   }
   // (billTo omitted → leave any existing selection unchanged, preserving invoice history)
 
-
   // req #3: a PACKAGE order is billed as one amount per included service. The gross is the sum of
   // those per-service amounts (recomputed on the backend — client totals are never trusted); the
   // usual footer (Discount/TDS/TCS/Govt Tax/Service Charge) then applies.

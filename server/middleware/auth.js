@@ -2,6 +2,23 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { ROLES } from '../models/User.js';
 
+// RBAC: when an employee has an assigned permission Role, their EFFECTIVE permissions come from
+// that Role (single source of truth). Overlays menus/permissions/modules/services in-memory only
+// (never saved). Employees without a role keep their own stored permissions (backward compatible).
+export const applyRolePermissions = async (user) => {
+  if (!user || !user.roleId) return user;
+  // Lazy import to avoid any load-order coupling.
+  const Role = (await import('../models/Role.js')).default;
+  const role = await Role.findById(user.roleId).populate('services', 'name type');
+  if (role && role.isActive !== false) {
+    user.menus = role.menus || [];
+    user.permissions = role.permissions || {};
+    user.modules = role.modules || [];
+    user.services = role.services || [];
+  }
+  return user;
+};
+
 export const protect = async (req, res, next) => {
   try {
     const header = req.headers.authorization || '';
@@ -12,6 +29,7 @@ export const protect = async (req, res, next) => {
     const user = await User.findById(decoded.id).select('-passwordHash');
     if (!user || !user.isActive) return res.status(401).json({ message: 'User not found or inactive' });
 
+    await applyRolePermissions(user);   // RBAC: effective permissions from the assigned role
     req.user = user;
     // Organization context for the 3-layer structure (Phase 1).
     req.orgId = user.organizationId || null;

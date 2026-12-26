@@ -57,6 +57,10 @@ const userSchema = new mongoose.Schema(
     // Manager → Employee). Null = top-level (reports to Admin/Owner). Validated to prevent
     // self- and circular-reporting in the controller.
     reportsTo: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // RBAC: assigned permission Role. When set, the employee's EFFECTIVE permissions
+    // (menus/permissions/modules/services) come from this Role, resolved at auth time.
+    // Separate from the system `role` above, from Designation and from the hierarchy.
+    roleId: { type: mongoose.Schema.Types.ObjectId, ref: 'Role', default: null },
     // req #3: fixed designation for the hierarchy workflow + department (existing Department master).
     designation: { type: String, enum: ['MANAGER', 'EMPLOYEE'], default: 'EMPLOYEE' },
     departmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Department', default: null },

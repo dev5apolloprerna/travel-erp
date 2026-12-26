@@ -11,6 +11,7 @@ import { notFound, errorHandler } from './middleware/error.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import authRoutes from './routes/authRoutes.js';
+import roleRoutes from './routes/roleRoutes.js';
 import retailRoutes from './routes/retailRoutes.js';
 import b2bRoutes from './routes/b2bRoutes.js';
 import fitRoutes from './routes/fitRoutes.js';
@@ -61,47 +62,21 @@ app.options('/api/public/*', publicCors);         // always answer the pre-fligh
 console.log('✅ Public API (/api/public/*) open to all origins');
 
 // The ERP admin app (every OTHER /api route) stays restricted to the configured origins.
-// const allowedOrigins = process.env.CLIENT_URL
-//   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
-//   : ['*'];
-
-
-// const corsOptions = {
-//   origin: function (origin, callback) {
-//     if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
-//     if (allowedOrigins.includes('*')) return callback(null, true);
-//     if (allowedOrigins.includes(origin)) return callback(null, true);
-//     console.warn('⚠️  CORS blocked:', origin);
-//     callback(null, false);
-//   },
-//   credentials: true,
-//   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-//   allowedHeaders: ['Content-Type', 'Authorization'],
-// };
-
-const allowedOrigins = (process.env.CLIENT_URL || '')
-  .split(',')
-  .map(url => url.trim().replace(/\/$/, ''))
-  .filter(Boolean);
+const allowedOrigins = process.env.CLIENT_URL
+  ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
+  : ['*'];
 
 const corsOptions = {
-  origin: (origin, callback) => {
-
-    console.log('[CORS DEBUG] Request Origin:', JSON.stringify(origin));
-    console.log('[CORS DEBUG] CLIENT_URL:', JSON.stringify(process.env.CLIENT_URL));
-    console.log('[CORS DEBUG] Allowed Origins:', JSON.stringify(allowedOrigins));
-
-    if (!origin || allowedOrigins.includes(origin)) {
-      console.log('[CORS DEBUG] ALLOWED');
-      return callback(null, true);
-    }
-
-    console.warn('[CORS DEBUG] BLOCKED:', origin);
-    return callback(null, false);
+  origin: function (origin, callback) {
+    if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
+    if (allowedOrigins.includes('*')) return callback(null, true);
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    console.warn('⚠️  CORS blocked:', origin);
+    callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization'],
 };
 
 app.use(cors(corsOptions));
@@ -150,6 +125,8 @@ app.get('/api/health', (req, res) => {
 console.log('📍 Registering API routes...');
 app.use('/api/auth', authRoutes);
 console.log('  ✓ /api/auth');
+app.use('/api/roles', roleRoutes);
+console.log('  ✓ /api/roles');
 app.use('/api/retail', retailRoutes);
 console.log('  ✓ /api/retail');
 app.use('/api/b2b', b2bRoutes);

@@ -2957,6 +2957,8 @@ multi-doc transaction). If you club orders but then abandon the invoice screen, 
 consolidated package order remains ready to invoice later (the sources stay merged into
 it) — open it from the order list and generate when ready.
 
+---
+
 ## v69 — PayGlocal international payment gateway (replaces Stripe)
 
 Stripe has been removed and **PayGlocal** added for international packages. Domestic
@@ -3278,4 +3280,3 @@ This is **PayGlocal behaviour, not a code issue**:
 So your testing page showing **PAID/success** is correct — the dashboard just reflects the
 capture queue with a short delay. No database change. File:
 `server/controllers/websiteBookingController.js` (passenger name mapping, amount-first guard).
-
