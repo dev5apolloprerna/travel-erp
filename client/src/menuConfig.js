@@ -90,6 +90,7 @@ export const MENU = [
     items: [
       { key: 'admin-services', label: 'Service Master', to: '/app/masters/services' },
       { key: 'admin-employees', label: 'Team / Employees', to: '/app/admin/employees' },
+      { key: 'admin-roles', label: 'Roles', to: '/app/admin/roles' },
       { key: 'admin-main-companies', label: 'Main Companies', to: '/app/org/main-companies' },
       { key: 'admin-activity-logs', label: 'Activity Logs', to: '/app/activity-logs' },
       // req #5: the Company master modules now open INSIDE the Super Admin panel (/app/master-data),

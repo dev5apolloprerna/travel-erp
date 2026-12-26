@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import User, { ROLES } from '../models/User.js';
-import { scopeToOrg, ownsOrg, subordinateUserIds } from '../middleware/auth.js';
+import { scopeToOrg, ownsOrg, subordinateUserIds, applyRolePermissions } from '../middleware/auth.js';
 import { resolveOrgId } from '../utils/orgContext.js';
 import { publicUrl, removeFile } from '../utils/upload.js';
 import Service from '../models/Service.js'; // Import Service model for populate
@@ -23,9 +23,10 @@ const publicUser = (u) => ({
   profilePic: u.profilePic || '',
   isActive: u.isActive,
   menus: u.menus || [],
-  permissions: u.permissions || {},   // req #9: per-menu action matrix
+  permissions: u.permissions || {},   // req #9: per-menu action matrix (effective, role-resolved)
   modules: u.modules || [],
   services: u.services || [],
+  roleId: u.roleId || null,           // RBAC: assigned permission role
   customerId: u.customerId,
   companyId: u.companyId,
   organizationId: u.organizationId,
@@ -50,6 +51,7 @@ export const login = async (req, res) => {
   // req #1: record the login (no password/token stored). `user` is passed directly since protect
   // middleware hasn't populated req.user on the login route.
   await logActivity({ user }, { action: 'LOGIN', module: 'Auth', recordId: user._id, recordLabel: user.name, message: `${user.role} signed in` });
+  await applyRolePermissions(user);   // RBAC: return effective (role-resolved) permissions
   res.json({ token: signToken(user), user: publicUser(user) });
 };
 
@@ -61,6 +63,7 @@ export const logout = async (req, res) => {
 
 export const me = async (req, res) => {
   const user = await User.findById(req.user._id).populate('services', 'name type');
+  await applyRolePermissions(user);   // RBAC: effective (role-resolved) permissions for menu visibility
   res.json({ user: publicUser(user) });
 };
 
@@ -85,6 +88,14 @@ const validateReportsTo = async (reportsToId, selfId, req) => {
   return { ok: true, value: mgr._id };
 };
 
+// RBAC: a role is valid when it exists, is active and belongs to the caller's org (super admin: any).
+const validateRole = async (roleId, req) => {
+  if (!roleId) return false;
+  const Role = (await import('../models/Role.js')).default;
+  const role = await Role.findById(roleId);
+  return !!(role && role.isActive !== false && ownsOrg(role, req));
+};
+
 export const createEmployee = async (req, res) => {
   const { name, email, password, phone, employeeType, employeeTypes, menus, permissions, modules, services, isActive, hr } = req.body;
   const exists = await User.findOne({ email: email.toLowerCase() });
@@ -92,6 +103,10 @@ export const createEmployee = async (req, res) => {
 
   const rt = await validateReportsTo(req.body.reportsTo, null, req);
   if (!rt.ok) return res.status(400).json({ message: rt.message });
+
+  // RBAC: a permission role is required for new employees.
+  if (!req.body.roleId) return res.status(400).json({ message: 'Please assign a role to the employee.' });
+  if (!(await validateRole(req.body.roleId, req))) return res.status(400).json({ message: 'Selected role is invalid or inactive.' });
 
   // Only a Super Admin may place an employee in a specific org via the payload;
   // every other role (e.g. Company Owner) is pinned to their own org — this blocks
@@ -103,9 +118,10 @@ export const createEmployee = async (req, res) => {
     name, email, phone: phone || '', role: ROLES.EMPLOYEE, organizationId: orgId,
     employeeType: employeeType || (employeeTypes || [])[0] || null,
     employeeTypes: employeeTypes || (employeeType ? [employeeType] : []),
-    // req #9: `permissions` (the action matrix) is the source of truth; `menus` is derived from
-    // it on save. If only a legacy `menus` list is sent, it is still honoured.
-    menus: menus || [], permissions: permissions || {}, modules: modules || [], services: services || [],
+    // RBAC: permissions now come from the assigned role (resolved at auth time), so the employee
+    // record itself carries no individual permission grants.
+    menus: [], permissions: {}, modules: [], services: [],
+    roleId: req.body.roleId,
     isActive: isActive !== undefined ? isActive : true,
     hr: hr || {},
     reportsTo: rt.value,                               // req #5: reporting manager
@@ -129,10 +145,23 @@ export const updateEmployee = async (req, res) => {
   if (phone !== undefined) user.phone = phone;
   if (employeeType !== undefined) user.employeeType = employeeType;
   if (employeeTypes !== undefined) user.employeeTypes = employeeTypes;
-  if (menus !== undefined) user.menus = menus;
-  if (permissions !== undefined) { user.permissions = permissions; user.markModified('permissions'); }  // req #9
-  if (modules !== undefined) user.modules = modules;
-  if (services !== undefined) user.services = services;
+  // RBAC: when a role is assigned, it is the single source of permissions — clear any individual
+  // grants so they can't diverge. Legacy employees without a role keep their stored permissions.
+  if (req.body.roleId !== undefined) {
+    if (req.body.roleId) {
+      if (!(await validateRole(req.body.roleId, req))) return res.status(400).json({ message: 'Selected role is invalid or inactive.' });
+      user.roleId = req.body.roleId;
+      user.menus = []; user.permissions = {}; user.markModified('permissions'); user.modules = []; user.services = [];
+    } else {
+      user.roleId = null;
+    }
+  } else {
+    // legacy manual-permission path (only used when no role system in play)
+    if (menus !== undefined) user.menus = menus;
+    if (permissions !== undefined) { user.permissions = permissions; user.markModified('permissions'); }
+    if (modules !== undefined) user.modules = modules;
+    if (services !== undefined) user.services = services;
+  }
   if (isActive !== undefined) user.isActive = isActive;
   if (req.body.reportsTo !== undefined) {              // req #5: change reporting manager
     const rt = await validateReportsTo(req.body.reportsTo, user._id, req);
@@ -157,13 +186,13 @@ export const deleteEmployee = async (req, res) => {
 
 export const listEmployees = async (req, res) => {
   const employees = await User.find(scopeToOrg({ role: ROLES.EMPLOYEE }, req))
-    .select('-passwordHash').populate('services', 'name type').populate('reportsTo', 'name email').populate('departmentId', 'name');
+    .select('-passwordHash').populate('services', 'name type').populate('reportsTo', 'name email').populate('departmentId', 'name').populate('roleId', 'name isActive');
   res.json(employees);
 };
 
 export const getEmployee = async (req, res) => {
   const employee = await User.findById(req.params.id).select('-passwordHash')
-    .populate('services', 'name type').populate('reportsTo', 'name email').populate('departmentId', 'name');
+    .populate('services', 'name type').populate('reportsTo', 'name email').populate('departmentId', 'name').populate('roleId', 'name isActive');
   if (employee && !ownsOrg(employee, req)) return res.status(404).json({ message: 'Employee not found' });
   if (!employee) return res.status(404).json({ message: 'Employee not found' });
   res.json(employee);
