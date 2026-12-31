@@ -10,7 +10,6 @@ import Banner from '../models/Banner.js';
 import VideoGallery from '../models/VideoGallery.js';
 import Wishlist from '../models/Wishlist.js';
 import OtherPage from '../models/OtherPage.js';
-
 import { sendMail } from '../utils/mailer.js';
 
 /**
@@ -395,4 +394,3 @@ export const storeWishlist = async (req, res) => {
     res.status(400).json({ message: 'Could not add to wishlist.' });
   }
 };
-

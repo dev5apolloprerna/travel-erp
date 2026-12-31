@@ -323,16 +323,8 @@ export default function BookingFlow() {
                   )}
                 </div>
                 {svc ? (
-                  <ServiceBookingForm
-                    serviceName={svc.name}
-                    value={b.entry}
-                    onChange={(next) => setLine(i, { entry: next })}
-                  />
-                ) : (
-                  <p className="text-sm text-ink-muted">
-                    Choose a service to enter its booking details.
-                  </p>
-                )}
+                  <ServiceBookingForm serviceName={svc.name} value={b.entry} onChange={(next) => setLine(i, { entry: next })} />
+                ) : <p className="text-sm text-ink-muted">Choose a service to enter its booking details.</p>}
               </Card>
             );
           })}

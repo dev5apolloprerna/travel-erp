@@ -27,8 +27,6 @@ import supplierInvoiceRoutes from './routes/supplierInvoiceRoutes.js';
 import activityLogRoutes from './routes/activityLogRoutes.js';
 import websiteCustomerRoutes from './routes/websiteCustomerRoutes.js';
 import reportRoutes from './routes/reportRoutes.js';
-
-import { stripeWebhook, razorpayWebhook } from './controllers/websiteBookingController.js';
 import payglocalTestRoutes from './routes/payglocalTestRoutes.js';
 import { payglocalCallback, payglocalWebhook, razorpayWebhook } from './controllers/websiteBookingController.js';
 
@@ -64,7 +62,6 @@ app.options('/api/public/*', publicCors);         // always answer the pre-fligh
 console.log('✅ Public API (/api/public/*) open to all origins');
 
 // The ERP admin app (every OTHER /api route) stays restricted to the configured origins.
-
 const allowedOrigins = process.env.CLIENT_URL
   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
   : ['*'];
@@ -76,57 +73,6 @@ const corsOptions = {
     if (allowedOrigins.includes(origin)) return callback(null, true);
     console.warn('⚠️  CORS blocked:', origin);
     callback(null, false);
-
-const allowedOrigins = process.env.CLIENT_URL
-  ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
-  : ['*'];
-
-const corsOptions = {
-  origin: function (origin, callback) {
-    if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
-    if (allowedOrigins.includes('*')) return callback(null, true);
-    if (allowedOrigins.includes(origin)) return callback(null, true);
-    console.warn('⚠️  CORS blocked:', origin);
-    callback(null, false);
-
-// const allowedOrigins = process.env.CLIENT_URL
-//   ? process.env.CLIENT_URL.split(',').map((url) => url.trim())
-//   : ['*'];
-
-
-// const corsOptions = {
-//   origin: function (origin, callback) {
-//     if (!origin) return callback(null, true);                 // Postman / mobile / same-origin
-//     if (allowedOrigins.includes('*')) return callback(null, true);
-//     if (allowedOrigins.includes(origin)) return callback(null, true);
-//     console.warn('⚠️  CORS blocked:', origin);
-//     callback(null, false);
-//   },
-//   credentials: true,
-//   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-//   allowedHeaders: ['Content-Type', 'Authorization'],
-// };
-
-const allowedOrigins = (process.env.CLIENT_URL || '')
-  .split(',')
-  .map(url => url.trim().replace(/\/$/, ''))
-  .filter(Boolean);
-
-const corsOptions = {
-  origin: (origin, callback) => {
-
-    console.log('[CORS DEBUG] Request Origin:', JSON.stringify(origin));
-    console.log('[CORS DEBUG] CLIENT_URL:', JSON.stringify(process.env.CLIENT_URL));
-    console.log('[CORS DEBUG] Allowed Origins:', JSON.stringify(allowedOrigins));
-
-    if (!origin || allowedOrigins.includes(origin)) {
-      console.log('[CORS DEBUG] ALLOWED');
-      return callback(null, true);
-    }
-
-    console.warn('[CORS DEBUG] BLOCKED:', origin);
-    return callback(null, false);
-
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],

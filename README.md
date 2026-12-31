@@ -2695,6 +2695,8 @@ Verified: `vite build` OK; `node --check` on changed server files; schema
 validation test (blank + filled dates) passes; charge-head breakdown reconciles
 to Net; grouped PDF renders.
 
+---
+
 ## v63 — Professional Sales report PDFs (layout + pagination fixes)
 
 Rebuilt the report PDF layout engine (`server/utils/reportPdf.js`) to fix the
@@ -3279,3 +3281,52 @@ So your testing page showing **PAID/success** is correct — the dashboard just 
 capture queue with a short delay. No database change. File:
 `server/controllers/websiteBookingController.js` (passenger name mapping, amount-first guard).
 
+---
+
+## v72 — PayGlocal for all website bookings, pay in any currency, INR-safe verification
+
+Scope: **public Website Booking APIs** and **Admin CMS → Website Bookings** only. No other ERP
+module, UI or unrelated logic changed. Razorpay code/settings/dependencies are fully preserved —
+only new website package bookings stop *initiating* Razorpay.
+
+### What changed
+1. **PayGlocal for Domestic AND International** website package bookings — `gatewayFor()` now
+   always returns `PAYGLOCAL` (`server/utils/payments.js`). Razorpay verify/webhook code stays for
+   existing bookings.
+2. **Always charge in INR** — PayGlocal `txnCurrency` is forced to `"INR"`
+   (`createPayment`), and the booking is always recorded in INR.
+3. **Customer may pay in any supported currency** (INR/USD/EUR/GBP/AED…) on the PayGlocal hosted
+   checkout. The merchant transaction currency stays INR.
+4. **No more "currency mismatch = FAILED".** Removed the direct checkout-currency matching and the
+   incorrect INR↔converted-foreign amount comparison from `confirmPayment` and
+   `processPayGlocalResult`.
+5. **Authenticated verification + 3-state status.** A new shared `verifyPayGlocalOutcome()` reads the
+   authenticated **Get Status API** (plus the signature-verified `x-gl-token` as a second trusted
+   signal) and returns one of:
+   - **PAID** — verified success (`SENT_FOR_CAPTURE`/`CAPTURED`/…); the INR amount is checked only
+     when the status API reports INR; a foreign (converted) amount is accepted on the verified status.
+   - **FAILED** — a terminal failure status (`DECLINED`/`FAILED`/`CANCELLED`/`EXPIRED`/…).
+   - **PENDING** — still processing or not yet verifiable (never failed over a currency difference).
+   The **same** logic is used by the Payment Confirmation API, the Callback and the Webhook.
+6. **Admin CMS → Website Bookings always shows INR** — amount, sub-total, GST and total are stored
+   and displayed in INR, regardless of the currency the customer paid in (payment currency is never
+   written onto the booking).
+7. **Booking API response returns INR** — `amount`, `subTotal`, `gstAmount`, `totalAmount`,
+   `currency: "INR"`.
+
+### Files changed
+- `server/utils/payments.js` — `gatewayFor` → PayGlocal for all; `txnCurrency` forced to INR.
+- `server/utils/payglocal.js` — added `isFailedStatus` (terminal-failure statuses).
+- `server/controllers/websiteBookingController.js` — new `verifyPayGlocalOutcome`; rewrote
+  `processPayGlocalResult` and `confirmPayment` (callback + webhook already route through the shared
+  processor); enriched the booking API response with the full INR breakdown.
+
+### Test results
+- Backend `node --check` on all changed files: pass. Frontend `vite build`: pass.
+- Outcome mapping verified: INR paid+match → PAID; **paid in USD (foreign) → PAID** (never failed on
+  currency); DECLINED → FAILED; INITIATED/blank → PENDING; INR amount tampered → PENDING (not
+  auto-PAID). Both calc engines and the status/token helpers exercised.
+
+### Setup note
+PayGlocal must support the merchant paying/settling in INR with the customer choosing their display
+currency (DCC) on the hosted checkout — enable the supported currencies on your PayGlocal MID.

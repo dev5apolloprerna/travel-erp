@@ -314,3 +314,9 @@ export const verifyWebhook = verifyCallbackToken;
 // PayGlocal success statuses (per paycollect status API).
 export const isPaidStatus = (status) =>
   ['SENT_FOR_CAPTURE', 'CAPTURED', 'SUCCESS', 'PAID', 'APPROVED'].includes(String(status || '').toUpperCase());
+
+// PayGlocal terminal FAILURE statuses. Anything that is neither paid nor failed (e.g. INITIATED,
+// IN_PROGRESS, PENDING, blank) is treated as still-processing → PENDING.
+export const isFailedStatus = (status) =>
+  ['FAILED', 'DECLINED', 'FAILURE', 'CANCELLED', 'CANCELED', 'VOID', 'VOIDED', 'EXPIRED', 'REJECTED', 'ERROR']
+    .includes(String(status || '').toUpperCase());

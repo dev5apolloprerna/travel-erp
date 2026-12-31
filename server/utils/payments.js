@@ -9,7 +9,9 @@ import { getPayGlocalConfig, initiatePayCollect, getTransactionStatus, decodeCal
  * Keys live in Company Profile Settings so they can be changed without a redeploy.
  */
 
-export const gatewayFor = (packageType) => (packageType === 'INTERNATIONAL' ? 'PAYGLOCAL' : 'RAZORPAY');
+// v72: PayGlocal is now used for BOTH Domestic and International website package bookings.
+// Razorpay code/settings/deps are kept intact but no longer initiated for new website bookings.
+export const gatewayFor = () => 'PAYGLOCAL';
 
 const getRazorpay = async () => {
   const s = await Settings.getSettings();
@@ -65,7 +67,10 @@ export const createPayment = async (booking) => {
   if (!cfg) {
     return { ok: false, error: 'PayGlocal is not configured. Add the merchant id and keys under Settings → Payment Gateways.' };
   }
-  const currency = (booking.currency || settings.currencyDomestic || 'INR').toUpperCase();
+  // v72: ALWAYS charge PayGlocal in INR (txnCurrency "INR"). The customer may still choose to
+  // PAY in any supported currency (USD/EUR/GBP/AED…) on the PayGlocal hosted checkout; the
+  // merchant transaction currency stays INR and the booking is always recorded in INR.
+  const currency = 'INR';
   // IMPORTANT: PayGlocal POSTs the result (x-gl-token) to this URL, so it must be a
   // PUBLIC HTTPS endpoint on OUR BACKEND — not a front-end page and not PayGlocal's URL.
   // Resolved from (in order): the explicit setting, API_URL/BACKEND_URL env, else blank.
