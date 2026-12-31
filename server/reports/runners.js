@@ -119,9 +119,6 @@ const pick = (...vals) => vals.find((v) => v !== undefined && v !== null && v !=
 const travelOn = (s, p) => pick(p?.travelDate, s?.travelDate, s?.journeyDate, s?.departureDate, s?.departDate, s?.date, s?.checkIn);
 
 // Load invoiced SALES orders in range (by invoiceDate).
-
-async function loadSalesInvoices(req, from, to) {
-  const filter = scopeToOrg({ invoiceGenerated: true, invoiceCancelled: { $ne: true } }, req);
 // v65: clubbed (superseded) source invoices are excluded so the consolidated invoice is counted
 // once — no double counting of revenue/GST/outstanding.
 async function loadSalesInvoices(req, from, to) {
